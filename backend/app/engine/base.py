@@ -52,7 +52,11 @@ class PlatformEngine(Protocol):
     """
 
     async def check_live_status(self, channel_id: str) -> LiveStatus:
-        """채널의 라이브 상태를 확인한다."""
+        """채널의 라이브 상태를 확인한다.
+
+        확인하지 못했으면(네트워크 오류, 인증 만료, 요청 제한 등) 예외를 던진다.
+        오프라인이라고 답하면 감시 루프가 방송이 끝난 줄 알고 녹화를 끊는다.
+        """
         ...
 
     def get_stream_url(self, channel_id: str) -> str:

@@ -29,6 +29,8 @@ from app.engine.base import LiveStatus
 TWITCASTING_API_BASE = "https://apiv2.twitcasting.tv"
 TWITCASTING_LIVE_URL = "https://twitcasting.tv/{channel_id}"
 
+_AUTH_FAILED = "TwitCasting 인증 실패: 설정에서 Client ID와 Client Secret을 확인해주세요."
+
 
 class TwitcastingEngine:
     """TwitCasting 라이브 감지 + 스트림 추출 엔진.
@@ -54,13 +56,15 @@ class TwitcastingEngine:
     async def check_live_status(self, channel_id: str) -> LiveStatus:
         """TwitCasting API v2로 채널의 라이브 상태를 확인한다.
 
-        오프라인 시 404 응답이 반환되므로 예외 없이 처리한다.
-
         Args:
             channel_id: TwitCasting 사용자 ID (예: "someuser")
 
         Returns:
             LiveStatus 딕셔너리.
+
+        Raises:
+            PermissionError: API 키가 없거나 잘못된 경우.
+            httpx.HTTPError: 그 밖의 이유로 확인하지 못한 경우.
         """
         url = f"{TWITCASTING_API_BASE}/users/{channel_id}/current_live"
         headers = {
@@ -68,24 +72,15 @@ class TwitcastingEngine:
             **self._get_auth_header(),
         }
 
-        try:
-            resp = await get_http_client().get(url, headers=headers)
-        except httpx.RequestError as e:
-            logger.error(f"[TwitCasting:{channel_id}] API 요청 실패: {e}")
-            return self._offline_status(channel_id)
+        resp = await get_http_client().get(url, headers=headers)
 
         # 404 = 오프라인 (공식 동작)
         if resp.status_code == 404:
             return self._offline_status(channel_id)
-
-        if resp.status_code != 200:
-            logger.warning(f"[TwitCasting:{channel_id}] API 응답 {resp.status_code}")
-            return self._offline_status(channel_id)
-
-        try:
-            data = resp.json()
-        except Exception:
-            return self._offline_status(channel_id)
+        if resp.status_code in (401, 403):
+            raise PermissionError(_AUTH_FAILED)
+        resp.raise_for_status()
+        data = resp.json()
 
         movie = data.get("movie") or {}
         broadcaster = data.get("broadcaster") or {}
@@ -134,7 +129,7 @@ class TwitcastingEngine:
             raise RuntimeError(f"API 요청 실패: {e}") from e
 
         if resp.status_code == 401:
-            raise PermissionError("TwitCasting 인증 실패: Client ID/Secret을 확인하세요.")
+            raise PermissionError(_AUTH_FAILED)
         if resp.status_code == 404:
             raise ValueError(f"채널을 찾을 수 없습니다: {channel_id}")
         if resp.status_code != 200:
@@ -224,17 +219,21 @@ def twitcasting_cookie_file() -> Optional[str]:
 
 @contextmanager
 def borrow_cookie_file(url: str) -> Iterator[Optional[str]]:
-    """TwitCasting 또는 YouTube URL이면 로그인 쿠키 파일의 임시 사본 경로를 빌려준다.
+    """TwitCasting, YouTube, X Space URL이면 로그인 쿠키 파일의 임시 사본 경로를 빌려준다.
 
     yt-dlp는 끝날 때 쿠키 파일을 다시 쓴다. 원본을 그대로 넘기면 동시에 도는
     다운로드와 녹화가 같은 파일을 번갈아 덮어써 쿠키가 깨질 수 있다.
     """
+    from app.engine.x_spaces import is_space_page_url
     from app.engine.youtube_cookies import is_youtube_url, youtube_cookie_file
 
     if is_twitcasting_url(url):
         source = twitcasting_cookie_file()
     elif is_youtube_url(url):
         source = youtube_cookie_file()
+    elif is_space_page_url(url):
+        x_cookies = get_settings().x_cookie_file
+        source = x_cookies if x_cookies and Path(x_cookies).is_file() else None
     else:
         source = None
     if source is None:

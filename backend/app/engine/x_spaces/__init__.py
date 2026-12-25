@@ -16,6 +16,7 @@ from app.engine.x_spaces.constants import (
     SPACE_STATE_NOT_STARTED,
     SPACE_STATE_RUNNING,
     X_SPACES_URL,
+    is_space_page_url,
 )
 from app.engine.x_spaces.cookies import verify_cookie
 from app.engine.x_spaces.engine import XSpacesEngine
@@ -26,5 +27,6 @@ __all__ = [
     "SPACE_STATE_RUNNING",
     "X_SPACES_URL",
     "XSpacesEngine",
+    "is_space_page_url",
     "verify_cookie",
 ]

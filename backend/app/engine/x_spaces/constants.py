@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 # ── 상수 ────────────────────────────────────────────────────────────
 X_SPACES_URL = "https://x.com/i/spaces/{space_id}"
 
@@ -26,3 +28,12 @@ _USER_TWEETS_QUERY_IDS = [
 SPACE_STATE_RUNNING = "Running"
 SPACE_STATE_ENDED = "Ended"
 SPACE_STATE_NOT_STARTED = "NotStarted"
+
+_SPACE_PAGE_RE = re.compile(
+    r"^\s*https?://(?:[\w-]+\.)*(?:x|twitter)\.com/i/spaces/\w+", re.IGNORECASE
+)
+
+
+def is_space_page_url(url: str) -> bool:
+    """브라우저에서 복사한 Space 페이지 주소인지 확인한다 (x.com/i/spaces/...)."""
+    return _SPACE_PAGE_RE.match(url) is not None

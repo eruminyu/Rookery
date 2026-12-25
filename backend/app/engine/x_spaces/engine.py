@@ -11,7 +11,9 @@ from typing import Optional
 import httpx
 
 from app.core.config import get_settings
+from app.core.errors import describe_error, describe_output
 from app.core.logger import logger
+from app.core.process import SPAWN_OPTIONS, stop_tree
 from app.core.utils import clean_filename
 from app.engine.base import LiveStatus
 
@@ -28,6 +30,8 @@ from app.engine.x_spaces.constants import (
     X_SPACES_URL,
 )
 from app.engine.x_spaces.cookies import _build_headers, _parse_netscape_cookies
+
+_COOKIE_EXPIRED = "X 로그인 쿠키가 만료됐습니다. 설정 페이지에서 쿠키 파일을 다시 업로드해주세요."
 
 
 def _sanitize_filename(name: str) -> str:
@@ -47,6 +51,28 @@ class XSpacesEngine:
     다운로드: 캡처한 URL을 VodEngine(yt-dlp)에 전달 (별도 처리)
     """
 
+    def __init__(self) -> None:
+        # Space URL로 바로 시작한 다운로드. 앱이 끝날 때 함께 끝내야 yt-dlp가 남지 않는다.
+        self._downloads: set[asyncio.Task] = set()
+
+    @staticmethod
+    def _load_cookies(cookie_file: Optional[str]) -> dict[str, str]:
+        """X 로그인 쿠키를 읽는다.
+
+        Raises:
+            ValueError: 쿠키 파일이 없거나 필요한 쿠키가 들어 있지 않은 경우.
+        """
+        if not cookie_file or not Path(cookie_file).is_file():
+            raise ValueError(
+                "X 쿠키 파일이 설정되지 않았습니다. 설정 페이지에서 쿠키 파일을 업로드해주세요."
+            )
+        cookies = _parse_netscape_cookies(cookie_file)
+        if not cookies.get("auth_token") or not cookies.get("ct0"):
+            raise ValueError(
+                "쿠키 파일에서 auth_token/ct0를 찾을 수 없습니다. 쿠키 파일을 다시 추출해주세요."
+            )
+        return cookies
+
     async def check_live_status(self, channel_id: str) -> LiveStatus:
         """비공식 GraphQL API로 사용자의 활성 Space를 확인하고 m3u8 URL을 캡처한다.
 
@@ -56,26 +82,16 @@ class XSpacesEngine:
         Returns:
             LiveStatus 딕셔너리.
             is_live=True 시 space_id와 m3u8_url 포함.
+
+        Raises:
+            ValueError: 쿠키가 없거나 존재하지 않는 계정인 경우.
+            PermissionError: 쿠키가 만료된 경우.
+            Exception: 그 밖의 이유로 확인하지 못한 경우.
         """
         # "@username" 형태로 입력해도 정상 처리
         channel_id = channel_id.lstrip("@")
 
-        settings = get_settings()
-        cookie_file = settings.x_cookie_file
-
-        if not cookie_file or not Path(cookie_file).is_file():
-            logger.warning(
-                f"[XSpaces:{channel_id}] 쿠키 파일이 설정되지 않았거나 없습니다: {cookie_file}"
-            )
-            return self._offline_status(channel_id)
-
-        cookies = _parse_netscape_cookies(cookie_file)
-        if not cookies.get("auth_token") or not cookies.get("ct0"):
-            logger.warning(
-                f"[XSpaces:{channel_id}] 쿠키 파일에서 auth_token/ct0를 찾을 수 없습니다."
-            )
-            return self._offline_status(channel_id)
-
+        cookies = self._load_cookies(get_settings().x_cookie_file)
         headers = _build_headers(cookies["ct0"])
 
         try:
@@ -88,8 +104,7 @@ class XSpacesEngine:
                 # 1단계: UserByScreenName으로 user_id 조회
                 user_id = await _get_user_id(client, channel_id)
                 if user_id is None:
-                    logger.warning(f"[XSpaces:{channel_id}] user_id 조회 실패 (쿠키 만료 또는 존재하지 않는 계정).")
-                    return self._offline_status(channel_id)
+                    raise ValueError(f"X 계정 '{channel_id}'을(를) 찾을 수 없습니다.")
 
                 # 2단계: UserTweets 타임라인에서 활성 Space 탐색
                 space_info = await _get_active_space(client, user_id, channel_id)
@@ -100,9 +115,6 @@ class XSpacesEngine:
 
                 # 3단계: AudioSpaceById로 media_key + title 조회
                 space_meta = await get_space_by_id(client, space_id)
-                if space_meta is None:
-                    logger.warning(f"[XSpaces:{channel_id}] Space 메타데이터 조회 실패: {space_id}")
-                    return self._offline_status(channel_id)
 
                 # state가 Running이 아니면 오프라인 처리 (종료된 Space가 타임라인에 남아있는 경우 대비)
                 if space_meta["state"] != SPACE_STATE_RUNNING:
@@ -143,22 +155,9 @@ class XSpacesEngine:
                 )
 
         except httpx.HTTPStatusError as e:
-            if e.response.status_code == 401:
-                logger.warning(
-                    f"[XSpaces:{channel_id}] 쿠키 인증 만료 (401). "
-                    "쿠키 파일을 다시 추출해주세요."
-                )
-            else:
-                logger.error(
-                    f"[XSpaces:{channel_id}] HTTP 오류 {e.response.status_code}: {e}"
-                )
-            return self._offline_status(channel_id)
-        except httpx.RequestError as e:
-            logger.error(f"[XSpaces:{channel_id}] 네트워크 오류: {e}")
-            return self._offline_status(channel_id)
-        except Exception as e:
-            logger.error(f"[XSpaces:{channel_id}] 예상치 못한 오류: {e}", exc_info=e)
-            return self._offline_status(channel_id)
+            if e.response.status_code in (401, 403):
+                raise PermissionError(_COOKIE_EXPIRED) from e
+            raise
 
     async def start_ytdlp_recording(
         self,
@@ -204,6 +203,7 @@ class XSpacesEngine:
             *cmd,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            **SPAWN_OPTIONS,
         )
         return process, str(output_path)
 
@@ -237,12 +237,10 @@ class XSpacesEngine:
 
         # 2. 쿠키 로드
         cookie_file_path = cookie_file or get_settings().x_cookie_file
-        if not cookie_file_path or not Path(cookie_file_path).is_file():
-            return {"error": "X 쿠키 파일이 설정되지 않았습니다. 설정 페이지에서 쿠키 파일을 업로드해주세요."}
-
-        cookies = _parse_netscape_cookies(cookie_file_path)
-        if not cookies.get("auth_token") or not cookies.get("ct0"):
-            return {"error": "쿠키 파일에서 auth_token/ct0를 찾을 수 없습니다. 쿠키 파일을 다시 추출해주세요."}
+        try:
+            cookies = self._load_cookies(cookie_file_path)
+        except ValueError as e:
+            return {"error": str(e)}
 
         headers = _build_headers(cookies["ct0"])
 
@@ -255,8 +253,6 @@ class XSpacesEngine:
             ) as client:
                 # 3. AudioSpaceById로 Space 메타데이터 조회
                 space_info = await get_space_by_id(client, space_id)
-                if space_info is None:
-                    return {"error": f"Space 정보를 가져올 수 없습니다. space_id={space_id} — 쿠키 만료 또는 비공개 Space일 수 있습니다."}
 
                 state = space_info["state"]
                 media_key = space_info["media_key"]
@@ -274,12 +270,12 @@ class XSpacesEngine:
                     return {"error": "m3u8 URL을 가져올 수 없습니다. 종료된 지 오래된 Space이거나 비공개 Space일 수 있습니다."}
 
         except httpx.HTTPStatusError as e:
-            if e.response.status_code == 401:
-                return {"error": "X 쿠키가 만료되었습니다. 브라우저에서 쿠키를 다시 추출해주세요."}
+            if e.response.status_code in (401, 403):
+                return {"error": _COOKIE_EXPIRED}
             return {"error": f"X API 오류 (HTTP {e.response.status_code})"}
         except Exception as e:
             logger.error(f"[XSpaces] Space 정보 조회 실패 (space_id={space_id}): {e}", exc_info=e)
-            return {"error": str(e)}
+            return {"error": describe_error(e)}
 
         # 5. yt-dlp subprocess로 다운로드 시작 (start_ytdlp_recording과 동일 패턴)
         safe_title = _sanitize_filename(title)
@@ -307,17 +303,11 @@ class XSpacesEngine:
             *cmd,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            **SPAWN_OPTIONS,
         )
-
-        async def _wait_and_log() -> None:
-            _, stderr = await process.communicate()
-            if process.returncode == 0:
-                logger.info(f"[XSpaces] 다운로드 완료: {output_path}")
-            else:
-                err_msg = stderr.decode(errors="replace").strip()[:300]
-                logger.error(f"[XSpaces] 다운로드 실패 (exit={process.returncode}): {err_msg}")
-
-        asyncio.create_task(_wait_and_log())
+        download = asyncio.create_task(self._finish_download(process, output_path))
+        self._downloads.add(download)
+        download.add_done_callback(self._downloads.discard)
 
         return {
             "started": True,
@@ -326,6 +316,29 @@ class XSpacesEngine:
             "state": state,
             "output": str(output_path),
         }
+
+    @staticmethod
+    async def _finish_download(process: asyncio.subprocess.Process, output_path: Path) -> None:
+        """다운로드가 끝나기를 기다려 결과를 남긴다. 취소되면 yt-dlp도 끝낸다."""
+        try:
+            _, stderr = await process.communicate()
+        except asyncio.CancelledError:
+            await stop_tree(process)
+            logger.warning(f"[XSpaces] 앱 종료로 다운로드를 중단했습니다: {output_path}")
+            raise
+        if process.returncode == 0:
+            logger.info(f"[XSpaces] 다운로드 완료: {output_path}")
+        else:
+            reason = describe_output(stderr.decode(errors="replace"), marker="ERROR:")
+            logger.error(f"[XSpaces] 다운로드 실패 (exit={process.returncode}): {reason}")
+
+    async def close(self) -> None:
+        """진행 중인 다운로드를 끝낸다."""
+        downloads = list(self._downloads)
+        for download in downloads:
+            download.cancel()
+        if downloads:
+            await asyncio.wait(downloads, timeout=15.0)
 
     @staticmethod
     def _offline_status(channel_id: str) -> LiveStatus:

@@ -20,7 +20,7 @@ from app.engine.x_spaces.constants import (
 
 
 async def _get_user_id(client: httpx.AsyncClient, username: str) -> Optional[str]:
-    """GraphQL UserByScreenName으로 user_id를 조회한다."""
+    """GraphQL UserByScreenName으로 user_id를 조회한다. 없는 계정이면 None."""
     variables = json.dumps({
         "screen_name": username,
         "withSafetyModeUserFields": True,
@@ -39,18 +39,14 @@ async def _get_user_id(client: httpx.AsyncClient, username: str) -> Optional[str
         "responsive_web_graphql_timeline_navigation_enabled": True,
     })
 
-    try:
-        resp = await client.get(
-            f"https://twitter.com/i/api/graphql/{_USER_BY_SCREEN_NAME_QUERY_ID}/UserByScreenName",
-            params={"variables": variables, "features": features},
-        )
-        resp.raise_for_status()
-        data = resp.json()
-        user = data.get("data", {}).get("user", {}).get("result", {})
-        return user.get("rest_id")
-    except Exception as e:
-        logger.warning(f"UserByScreenName 조회 실패 ({username}): {e}")
-        return None
+    resp = await client.get(
+        f"https://twitter.com/i/api/graphql/{_USER_BY_SCREEN_NAME_QUERY_ID}/UserByScreenName",
+        params={"variables": variables, "features": features},
+    )
+    resp.raise_for_status()
+    data = resp.json()
+    user = data.get("data", {}).get("user", {}).get("result", {})
+    return user.get("rest_id")
 
 
 async def _get_active_space(
@@ -61,7 +57,10 @@ async def _get_active_space(
     """AudioSpaceSearch 또는 UserTweets 타임라인에서 활성 Space를 탐색한다.
 
     Returns:
-        {"space_id": ..., "title": ..., "media_key": ...} 또는 None.
+        {"space_id": ..., "title": ..., "media_key": ...} 또는 None(열린 Space 없음).
+
+    Raises:
+        Exception: 모든 쿼리가 실패해 Space가 있는지 알 수 없는 경우.
     """
     # UserTweets 타임라인에서 Space 관련 트윗 탐색
     variables = json.dumps({
@@ -96,6 +95,9 @@ async def _get_active_space(
     })
 
     # 여러 QUERY_ID 후보를 순서대로 시도 (X 배포마다 변경되므로)
+    last_error: Exception = RuntimeError(
+        "X 타임라인을 조회하지 못했습니다. X의 내부 주소가 바뀌었을 수 있습니다."
+    )
     for qid in _USER_TWEETS_QUERY_IDS:
         try:
             resp = await client.get(
@@ -113,18 +115,20 @@ async def _get_active_space(
             logger.debug(f"[XSpaces:{username}] UserTweets 성공 (qid={qid}) — Space 없음 또는 파싱 실패")
             return None
         except httpx.HTTPStatusError as e:
+            last_error = e
             if e.response.status_code == 429:
                 logger.warning(f"[XSpaces:{username}] UserTweets 레이트 리밋 (429). 다음 폴링까지 대기.")
             else:
                 logger.warning(f"UserTweets HTTP 오류 (qid={qid}): {e.response.status_code} — {e.response.text[:200]}")
             continue
         except Exception as e:
+            last_error = e
             logger.warning(f"UserTweets 조회 실패 (qid={qid}): {e}")
             continue
 
     # 타임라인 실패 시 AudioSpaceById로 직접 시도 (space_id를 모르면 불가, fallback 없음)
     logger.warning(f"[XSpaces:{username}] 모든 타임라인 쿼리 실패.")
-    return None
+    raise last_error
 
 
 def _extract_space_id_from_url(url: str) -> Optional[str]:
@@ -224,8 +228,11 @@ def _derive_master_url(dynamic_url: str) -> str:
 async def get_space_by_id(
     client: httpx.AsyncClient,
     space_id: str,
-) -> Optional[dict]:
-    """AudioSpaceById로 특정 Space의 상태와 media_key를 조회한다."""
+) -> dict:
+    """AudioSpaceById로 특정 Space의 상태와 media_key를 조회한다.
+
+    없는 Space면 state가 빈 문자열이다.
+    """
     variables = json.dumps({
         "id": space_id,
         "isMetatagsQuery": False,
@@ -240,21 +247,17 @@ async def get_space_by_id(
         "withDownvotePerspective": False,
     })
 
-    try:
-        resp = await client.get(
-            f"https://twitter.com/i/api/graphql/{_AUDIO_SPACE_BY_ID_QUERY_ID}/AudioSpaceById",
-            params={"variables": variables},
-        )
-        resp.raise_for_status()
-        data = resp.json()
-        metadata = data.get("data", {}).get("audioSpace", {}).get("metadata", {})
-        state = metadata.get("state", "")  # "Running" or "Ended" or "NotStarted"
-        media_key = metadata.get("media_key")
-        title = metadata.get("title", "X Spaces")
-        return {"state": state, "media_key": media_key, "title": title}
-    except Exception as e:
-        logger.debug(f"AudioSpaceById 조회 실패 (space_id={space_id}): {e}")
-        return None
+    resp = await client.get(
+        f"https://twitter.com/i/api/graphql/{_AUDIO_SPACE_BY_ID_QUERY_ID}/AudioSpaceById",
+        params={"variables": variables},
+    )
+    resp.raise_for_status()
+    data = resp.json()
+    metadata = data.get("data", {}).get("audioSpace", {}).get("metadata", {})
+    state = metadata.get("state", "")  # "Running" or "Ended" or "NotStarted"
+    media_key = metadata.get("media_key")
+    title = metadata.get("title", "X Spaces")
+    return {"state": state, "media_key": media_key, "title": title}
 
 
 async def _get_m3u8_url(
