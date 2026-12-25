@@ -1,6 +1,9 @@
-import { useState, useRef, useEffect } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Tag, X, Plus, Check, Trash2 } from "lucide-react";
 import { clsx } from "clsx";
+
+/** 메뉴와 태그 줄, 메뉴와 화면 가장자리 사이의 간격(px). */
+const MENU_GAP = 6;
 
 interface TagManagerProps {
     availableTags: string[];
@@ -30,13 +33,52 @@ export function TagManager({
     const [isOpen, setIsOpen] = useState(false);
     const [inputValue, setInputValue] = useState("");
     const containerRef = useRef<HTMLDivElement>(null);
+    const menuRef = useRef<HTMLDivElement>(null);
+    const inputRef = useRef<HTMLInputElement>(null);
+
+    const close = () => {
+        setIsOpen(false);
+        setInputValue("");
+    };
+
+    /** 메뉴를 태그 줄 바로 아래에 둔다. 아래가 좁고 위에 자리가 있으면 위로 연다. */
+    const placeMenu = useCallback(() => {
+        const menu = menuRef.current;
+        const container = containerRef.current;
+        if (!menu || !container) return;
+        const anchor = container.getBoundingClientRect();
+        const { clientWidth, clientHeight } = document.documentElement;
+        const below = anchor.bottom + MENU_GAP;
+        const above = anchor.top - MENU_GAP - menu.offsetHeight;
+        const openUp = below + menu.offsetHeight > clientHeight && above >= 0;
+        const maxLeft = clientWidth - menu.offsetWidth - MENU_GAP;
+        menu.style.top = `${openUp ? above : below}px`;
+        menu.style.left = `${Math.max(MENU_GAP, Math.min(anchor.left, maxLeft))}px`;
+    }, []);
+
+    // 채널 카드와 목록은 넘치는 내용을 자른다. 잘리지 않게 화면 최상위 레이어(popover)에 띄우고
+    // 위치를 직접 맞춘다. CSS만으로 맞추는 앵커 배치는 Firefox에서 동작하지 않는다.
+    useLayoutEffect(() => {
+        if (!isOpen) return;
+        menuRef.current?.togglePopover?.(true);
+        placeMenu();
+        inputRef.current?.focus();
+        window.addEventListener("scroll", placeMenu, true);
+        window.addEventListener("resize", placeMenu);
+        return () => {
+            window.removeEventListener("scroll", placeMenu, true);
+            window.removeEventListener("resize", placeMenu);
+        };
+    }, [isOpen, placeMenu]);
+
+    // 태그를 고르거나 채널 목록이 갱신되면 태그 줄의 위치와 크기가 바뀐다.
+    useLayoutEffect(placeMenu);
 
     // 내부 클릭 이외 시 닫기
     useEffect(() => {
         function handleClickOutside(event: MouseEvent) {
             if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
-                setIsOpen(false);
-                setInputValue("");
+                close();
             }
         }
         if (isOpen) {
@@ -60,8 +102,7 @@ export function TagManager({
             setInputValue("");
         }
         if (e.key === "Escape") {
-            setIsOpen(false);
-            setInputValue("");
+            close();
         }
     };
 
@@ -82,7 +123,14 @@ export function TagManager({
         inputValue.trim() !== "" && !availableTags.includes(inputValue.trim());
 
     return (
-        <div className="relative inline-flex items-center gap-1.5 flex-wrap" ref={containerRef}>
+        <div
+            className="inline-flex items-center gap-1.5 flex-wrap"
+            ref={containerRef}
+            onBlur={(event) => {
+                // 최상위 레이어는 모달보다 위에 그려진다. 다른 창으로 포커스가 옮겨 가면 닫아 가리지 않게 한다.
+                if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) close();
+            }}
+        >
             {/* 선택된 태그 목록 */}
             {selectedTags.map((tag) => (
                 <span
@@ -114,13 +162,17 @@ export function TagManager({
 
             {/* 드롭다운 */}
             {isOpen && !disabled && (
-                <div className="absolute top-full left-0 mt-1.5 w-52 bg-surface-2 border border-line-strong rounded-[var(--radius-control)] shadow-xl z-50 overflow-hidden text-sm surface-raise">
+                <div
+                    ref={menuRef}
+                    popover="manual"
+                    className="fixed w-52 bg-surface-2 border border-line-strong rounded-[var(--radius-control)] shadow-xl z-50 overflow-hidden text-sm text-inherit surface-raise"
+                >
                     <div className="p-2 border-b border-line bg-surface-1/70">
                         <div className="relative flex items-center">
                             <Tag className="absolute left-2 w-3.5 h-3.5 text-ink-faint" />
                             <input
+                                ref={inputRef}
                                 type="text"
-                                autoFocus
                                 value={inputValue}
                                 onChange={(e) => setInputValue(e.target.value)}
                                 onKeyDown={handleKeyDown}
@@ -161,7 +213,11 @@ export function TagManager({
                                 </button>
                                 {onDeleteTag && (
                                     <button
-                                        onClick={() => onDeleteTag(tag)}
+                                        onClick={() => {
+                                            // 삭제를 확인받는 창을 메뉴가 가리지 않게 먼저 닫는다.
+                                            close();
+                                            onDeleteTag(tag);
+                                        }}
                                         title={`'${tag}' 태그를 전역에서 삭제`}
                                         aria-label={`${tag} 태그를 전역에서 삭제`}
                                         className="shrink-0 px-2 py-1.5 text-ink-faint opacity-0 group-hover/tag:opacity-100 focus-visible:opacity-100 hover:text-danger transition-opacity focus:outline-none"

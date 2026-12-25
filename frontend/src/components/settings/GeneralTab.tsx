@@ -1,9 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Save, Settings } from "lucide-react";
 import { api, type Settings as SettingsType } from "../../api/client";
 import { useSettingsSave } from "../../hooks/useSettingsSave";
+import { checkInputs } from "../../utils/form";
 import { DirInput } from "../ui/DirInput";
-import { Button, Card, CardHeader, Field, Input, Select, SettingRow, Switch } from "../ui/primitives";
+import { Button, Card, CardHeader, Field, NumberField, Select, SettingRow, Switch } from "../ui/primitives";
 
 interface Props {
     settings: SettingsType | null;
@@ -15,7 +16,8 @@ interface Props {
 
 export function GeneralTab({ settings, onSaved, onDirtyChange }: Props) {
     const [downloadDir, setDownloadDir] = useState("");
-    const [monitorInterval, setMonitorInterval] = useState(30);
+    const [monitorInterval, setMonitorInterval] = useState("");
+    const monitorIntervalRef = useRef<HTMLInputElement>(null);
     const [liveFormat, setLiveFormat] = useState("ts");
     const [recordingQuality, setRecordingQuality] = useState("best");
     const [splitDownloadDirs, setSplitDownloadDirs] = useState(false);
@@ -26,7 +28,7 @@ export function GeneralTab({ settings, onSaved, onDirtyChange }: Props) {
     useEffect(() => {
         if (!settings) return;
         setDownloadDir(settings.download_dir);
-        setMonitorInterval(settings.monitor_interval);
+        setMonitorInterval(String(settings.monitor_interval));
         setLiveFormat(settings.live_format || "ts");
         setRecordingQuality(settings.recording_quality || "best");
         setSplitDownloadDirs(settings.split_download_dirs ?? false);
@@ -36,7 +38,7 @@ export function GeneralTab({ settings, onSaved, onDirtyChange }: Props) {
 
     const dirty = !!settings && (
         downloadDir !== settings.download_dir ||
-        monitorInterval !== settings.monitor_interval ||
+        monitorInterval !== String(settings.monitor_interval) ||
         liveFormat !== (settings.live_format || "ts") ||
         recordingQuality !== (settings.recording_quality || "best") ||
         splitDownloadDirs !== (settings.split_download_dirs ?? false) ||
@@ -46,19 +48,22 @@ export function GeneralTab({ settings, onSaved, onDirtyChange }: Props) {
 
     useEffect(() => onDirtyChange?.(dirty), [dirty, onDirtyChange]);
 
-    const handleSave = () => save({
-        request: () => api.updateGeneralSettings({
-            download_dir: downloadDir,
-            monitor_interval: monitorInterval,
-            live_format: liveFormat,
-            recording_quality: recordingQuality,
-            split_download_dirs: splitDownloadDirs,
-            vod_chzzk_dir: vodChzzkDir,
-            vod_external_dir: vodExternalDir,
-        }),
-        success: "일반 설정이 저장되었습니다.",
-        failure: "일반 설정 저장에 실패했습니다.",
-    });
+    const handleSave = () => {
+        if (!checkInputs(monitorIntervalRef.current)) return;
+        save({
+            request: () => api.updateGeneralSettings({
+                download_dir: downloadDir,
+                monitor_interval: Number(monitorInterval),
+                live_format: liveFormat,
+                recording_quality: recordingQuality,
+                split_download_dirs: splitDownloadDirs,
+                vod_chzzk_dir: vodChzzkDir,
+                vod_external_dir: vodExternalDir,
+            }),
+            success: "일반 설정이 저장되었습니다.",
+            failure: "일반 설정 저장에 실패했습니다.",
+        });
+    };
 
     return (
         <Card className="space-y-5">
@@ -88,18 +93,24 @@ export function GeneralTab({ settings, onSaved, onDirtyChange }: Props) {
                 </div>
             )}
 
-            <Field label="감시 주기 (초)" hint="채널 라이브 상태를 확인하는 간격 (5~300초).">
-                <Input type="number" min={5} max={300} value={monitorInterval} onChange={(event) => setMonitorInterval(parseInt(event.target.value) || 30)} />
-            </Field>
+            <NumberField
+                ref={monitorIntervalRef}
+                label="감시 주기 (초)"
+                hint="채널 라이브 상태를 확인하는 간격 (5~300초)."
+                min={5}
+                max={300}
+                value={monitorInterval}
+                onChange={setMonitorInterval}
+            />
 
-            <Field label="라이브 녹화 포맷" hint="TS/MKV는 녹화 중단 시에도 파일이 유지됩니다. MP4는 라이브 녹화에 적합하지 않습니다.">
+            <Field label="라이브 녹화 포맷" hint="어느 포맷이든 녹화가 중간에 끊겨도 그때까지 받은 부분은 재생할 수 있습니다.">
                 <Select
                     value={liveFormat}
                     onChange={(event) => setLiveFormat(event.target.value)}
                     options={[
                         { value: "ts", label: "TS — MPEG Transport Stream (권장)" },
                         { value: "mkv", label: "MKV — Matroska" },
-                        { value: "mp4", label: "MP4 (권장하지 않음 — 라이브 중단 시 파일 손상 가능)" },
+                        { value: "mp4", label: "MP4 — Fragmented MP4" },
                     ]}
                 />
             </Field>

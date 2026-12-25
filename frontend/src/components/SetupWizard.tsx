@@ -5,6 +5,7 @@ import {
 } from "lucide-react";
 import { DirInput } from "./ui/DirInput";
 import { Button, Input } from "./ui/primitives";
+import { describeDetail } from "../utils/error";
 
 // ── Types ─────────────────────────────────────────────
 
@@ -16,7 +17,7 @@ type Step = 1 | 2 | 3;
 
 interface FormData {
     download_dir: string;
-    output_format: string;
+    live_format: string;
     recording_quality: string;
     nid_aut: string;
     nid_ses: string;
@@ -30,15 +31,15 @@ async function completeSetup(data: FormData): Promise<void> {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
             download_dir: data.download_dir,
-            output_format: data.output_format,
+            live_format: data.live_format,
             recording_quality: data.recording_quality,
             nid_aut: data.nid_aut || null,
             nid_ses: data.nid_ses || null,
         }),
     });
     if (!res.ok) {
-        const err = await res.json();
-        throw new Error(err.detail ?? "설정 저장 실패");
+        const err = await res.json().catch(() => null);
+        throw new Error(describeDetail(err?.detail) ?? "설정 저장에 실패했습니다.");
     }
 }
 
@@ -123,8 +124,8 @@ function Step1({ data, onChange }: { data: FormData; onChange: (k: keyof FormDat
                         <button
                             key={f}
                             type="button"
-                            onClick={() => onChange("output_format", f)}
-                            className={`py-2 rounded-lg text-sm font-medium border transition-all ${data.output_format === f
+                            onClick={() => onChange("live_format", f)}
+                            className={`py-2 rounded-lg text-sm font-medium border transition-all ${data.live_format === f
                                 ? "bg-[var(--primary-dim)] border-[var(--primary)] text-[var(--primary)]"
                                 : "bg-surface-3 border-line-strong text-ink-faint hover:border-[var(--primary)]"
                                 }`}
@@ -134,7 +135,7 @@ function Step1({ data, onChange }: { data: FormData; onChange: (k: keyof FormDat
                     ))}
                 </div>
                 <p className="text-xs text-ink-faint mt-1.5">
-                    TS: 녹화 안정성 최우선 · MP4/MKV: 즉시 재생 가능
+                    TS를 권장합니다. 어느 포맷이든 녹화가 중간에 끊겨도 그때까지 받은 부분은 재생할 수 있습니다.
                 </p>
             </div>
         </div>
@@ -211,7 +212,7 @@ function Step3({ data }: { data: FormData }) {
     const rows: { label: string; value: string }[] = [
         { label: "저장 경로", value: data.download_dir || "(미설정)" },
         { label: "녹화 품질", value: data.recording_quality },
-        { label: "출력 포맷", value: `.${data.output_format.toUpperCase()}` },
+        { label: "출력 포맷", value: `.${data.live_format.toUpperCase()}` },
         { label: "치지직 인증", value: data.nid_aut && data.nid_ses ? "✅ 설정됨" : "⏭️ 건너뜀 (나중에 설정 가능)" },
     ];
 
@@ -244,7 +245,7 @@ export function SetupWizard({ onComplete }: SetupWizardProps) {
     const [error, setError] = useState<string | null>(null);
     const [data, setData] = useState<FormData>({
         download_dir: "",
-        output_format: "ts",
+        live_format: "ts",
         recording_quality: "best",
         nid_aut: "",
         nid_ses: "",

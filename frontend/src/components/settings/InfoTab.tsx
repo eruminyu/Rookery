@@ -38,17 +38,21 @@ export function InfoTab({ settings, onDirtyChange }: Props) {
 
     return (
         <div className="space-y-5">
-            <Card>
-                <CardHeader icon={Info} title="시스템 정보" />
-                <div className="space-y-1 text-sm">
-                    <InfoRow label="앱 이름"><span className="text-ink-muted">{settings?.app_name || "Loading..."}</span></InfoRow>
-                    <InfoRow label="FFmpeg 경로"><span className="text-ink-muted truncate max-w-[220px]" title={settings?.ffmpeg_path}>{settings?.ffmpeg_path || "Loading..."}</span></InfoRow>
-                    <InfoRow label="서버"><span className="text-ink-muted">{settings ? `${settings.host}:${settings.port}` : "Loading..."}</span></InfoRow>
-                    <InfoRow label="Discord Bot"><span className={settings?.discord_bot_configured ? "text-ok" : "text-ink-faint"}>{settings?.discord_bot_configured ? "연결됨" : "미설정"}</span></InfoRow>
-                    <InfoRow label="TwitCasting 설정"><span className={settings?.twitcasting_client_id ? "text-twitcasting" : "text-ink-faint"}>{settings?.twitcasting_client_id ? "설정됨" : "미설정"}</span></InfoRow>
-                    <InfoRow label="X Spaces 쿠키" last><span className={settings?.x_cookie_file ? "text-xspaces" : "text-ink-faint"}>{settings?.x_cookie_file ? "설정됨" : "미설정"}</span></InfoRow>
-                </div>
-            </Card>
+            {/* 불러오지 못했을 때 "미설정"으로 잘못 보이지 않게 카드째 감춘다. */}
+            {settings && (
+                <Card>
+                    <CardHeader icon={Info} title="시스템 정보" />
+                    <div className="space-y-1 text-sm">
+                        <InfoRow label="앱 이름"><span className="text-ink-muted">{settings.app_name}</span></InfoRow>
+                        <InfoRow label="FFmpeg 경로"><span className="text-ink-muted truncate max-w-[220px]" title={settings.ffmpeg_path}>{settings.ffmpeg_path}</span></InfoRow>
+                        <InfoRow label="서버"><span className="text-ink-muted">{`${settings.host}:${settings.port}`}</span></InfoRow>
+                        <InfoRow label="Discord Bot"><span className={settings.discord_bot_configured ? "text-ok" : "text-ink-faint"}>{settings.discord_bot_configured ? "연결됨" : "미설정"}</span></InfoRow>
+                        <InfoRow label="TwitCasting 설정"><span className={settings.twitcasting_client_id ? "text-twitcasting" : "text-ink-faint"}>{settings.twitcasting_client_id ? "설정됨" : "미설정"}</span></InfoRow>
+                        <InfoRow label="X Spaces 쿠키"><span className={settings.x_cookie_file ? "text-xspaces" : "text-ink-faint"}>{settings.x_cookie_file ? "설정됨" : "미설정"}</span></InfoRow>
+                        <InfoRow label="YouTube 쿠키" last><span className={settings.youtube_cookie_file ? "text-youtube" : "text-ink-faint"}>{settings.youtube_cookie_file ? "설정됨" : "미설정"}</span></InfoRow>
+                    </div>
+                </Card>
+            )}
 
             <Card>
                 <CardHeader icon={Info} title="이 프로그램에 대하여" />

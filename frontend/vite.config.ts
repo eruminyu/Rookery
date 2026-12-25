@@ -8,14 +8,17 @@ export default defineConfig({
     // 개발 환경: Vite dev server (HMR 지원)
     port: 3000,
     host: '0.0.0.0',
+    // changeOrigin이 Host를 바꾸므로, 서버가 개발 서버를 거친 요청인지 알 수 있게 원래 주소를 X-Forwarded-*로 넘긴다.
     proxy: {
       '/api': {
         target: 'http://127.0.0.1:8000',
         changeOrigin: true,
+        xfwd: true,
       },
       '/health': {
         target: 'http://127.0.0.1:8000',
         changeOrigin: true,
+        xfwd: true,
       },
     },
   },

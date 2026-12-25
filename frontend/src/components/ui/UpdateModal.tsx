@@ -1,6 +1,8 @@
 import { useState } from "react";
 import { X, ExternalLink, Copy, CheckCircle2, Terminal } from "lucide-react";
 import { UpdateInfo } from "../../api/client";
+import { copyText } from "../../utils/clipboard";
+import { useToast } from "./Toast";
 
 interface UpdateModalProps {
     info: UpdateInfo;
@@ -23,10 +25,14 @@ const INSTALL_ONE_LINER =
  * 모든 블록에 체크 표시가 떠서 무엇을 복사했는지 알 수 없다.
  */
 function CommandBlock({ command }: { command: string }) {
+    const toast = useToast();
     const [copied, setCopied] = useState(false);
 
-    const handleCopy = () => {
-        navigator.clipboard.writeText(command);
+    const handleCopy = async () => {
+        if (!(await copyText(command))) {
+            toast.error("복사하지 못했습니다. 명령을 직접 선택해 복사하세요.");
+            return;
+        }
         setCopied(true);
         setTimeout(() => setCopied(false), 2000);
     };

@@ -9,3 +9,12 @@ import type { Channel } from "../api/client";
 export function getChannelKey(channel: Channel): string {
     return channel.composite_key || channel.channel_id;
 }
+
+/**
+ * 지금 녹화 중인지.
+ *
+ * 실패하거나 끝난 녹화도 다음 녹화를 시작할 때까지 recording에 남아 있으므로 state로 가린다.
+ */
+export function isRecording(channel: Channel): boolean {
+    return channel.recording?.state === "recording";
+}

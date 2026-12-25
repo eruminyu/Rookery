@@ -5,7 +5,7 @@
  * 화면에서 전부 제어한다. 이전에는 Bot 토큰과 채널 ID만 입력할 수 있어
  * 나머지는 .env를 직접 고쳐야 했다.
  */
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
     AtSign,
     Bell,
@@ -23,6 +23,7 @@ import {
 import { useToast } from "../ui/Toast";
 import { NotificationDeliveryCard } from "./NotificationDeliveryCard";
 import { getErrorMessage } from "../../utils/error";
+import { checkInputs } from "../../utils/form";
 import {
     Badge,
     Button,
@@ -32,6 +33,7 @@ import {
     Divider,
     Field,
     Input,
+    NumberField,
     SettingRow,
     StatusDot,
     Switch,
@@ -63,7 +65,8 @@ export function NotificationsTab({ settings, onSaved, onDirtyChange }: Props) {
     const [enabledKinds, setEnabledKinds] = useState<Set<string>>(new Set());
     const [mentionKinds, setMentionKinds] = useState<Set<string>>(new Set());
     const [mentionTarget, setMentionTarget] = useState("@here");
-    const [ttlMinutes, setTtlMinutes] = useState(60);
+    const [ttlMinutes, setTtlMinutes] = useState("");
+    const ttlRef = useRef<HTMLInputElement>(null);
 
     const [saving, setSaving] = useState(false);
     const [dirty, setDirty] = useState(false);
@@ -82,11 +85,12 @@ export function NotificationsTab({ settings, onSaved, onDirtyChange }: Props) {
         setEnabledKinds(
             new Set(notify.includes("all") ? allValues : notify.filter((v) => v !== "none")),
         );
+        setChannelId(settings.discord_notification_channel_id || "");
         setCommandUserIds(settings.discord_command_user_ids || "");
         setCommandChannelId(settings.discord_command_channel_id || "");
         setMentionKinds(new Set(settings.discord_mention_events ?? []));
         setMentionTarget(settings.discord_mention_target || "@here");
-        setTtlMinutes(Math.round((settings.discord_notify_ttl ?? 3600) / 60));
+        setTtlMinutes(String(Math.round((settings.discord_notify_ttl ?? 3600) / 60)));
         setDirty(false);
     }, [settings]);
 
@@ -104,6 +108,7 @@ export function NotificationsTab({ settings, onSaved, onDirtyChange }: Props) {
     };
 
     const handleSave = async () => {
+        if (!checkInputs(ttlRef.current)) return;
         setSaving(true);
         try {
             const allSelected = kinds.length > 0 && enabledKinds.size === kinds.length;
@@ -111,14 +116,14 @@ export function NotificationsTab({ settings, onSaved, onDirtyChange }: Props) {
                 // 토큰과 웹훅 URL은 입력했을 때만 보낸다 (빈 값으로 덮어쓰지 않도록).
                 ...(botToken.trim() ? { discord_bot_token: botToken.trim() } : {}),
                 ...(webhookUrl.trim() ? { discord_webhook_url: webhookUrl.trim() } : {}),
-                discord_notification_channel_id: channelId.trim() || undefined,
-                // 빈 문자열도 그대로 보낸다 — 허용 목록을 지우는 조작이어야 하므로.
+                // 아래 ID는 빈 문자열도 그대로 보낸다. 비우고 저장하면 지우는 조작이어야 하므로.
+                discord_notification_channel_id: channelId.trim(),
                 discord_command_user_ids: commandUserIds.trim(),
                 discord_command_channel_id: commandChannelId.trim(),
                 discord_notify_events: allSelected ? ["all"] : [...enabledKinds],
                 discord_mention_events: [...mentionKinds],
                 discord_mention_target: mentionTarget,
-                discord_notify_ttl: Math.max(60, ttlMinutes * 60),
+                discord_notify_ttl: Number(ttlMinutes) * 60,
             });
             setBotToken("");
             setWebhookUrl("");
@@ -220,12 +225,12 @@ export function NotificationsTab({ settings, onSaved, onDirtyChange }: Props) {
                     <Field
                         label="알림 채널 ID"
                         htmlFor="channel-id"
-                        hint="Discord에서 개발자 모드를 켠 뒤 채널 우클릭 → 'ID 복사'로 얻은 숫자입니다."
+                        hint="Discord에서 개발자 모드를 켠 뒤 채널 우클릭 → 'ID 복사'로 얻은 숫자입니다. 비우고 저장하면 지워집니다."
                     >
                         <Input
                             id="channel-id"
                             inputMode="numeric"
-                            value={channelId || settings?.discord_notification_channel_id || ""}
+                            value={channelId}
                             onChange={(e) => {
                                 setChannelId(e.target.value);
                                 markDirty();
@@ -413,24 +418,19 @@ export function NotificationsTab({ settings, onSaved, onDirtyChange }: Props) {
                     description="전송이 밀렸을 때의 동작을 조정합니다."
                 />
 
-                <Field
+                <NumberField
+                    ref={ttlRef}
                     label="알림 유효 시간 (분)"
-                    htmlFor="ttl"
                     hint="이 시간을 넘긴 알림은 뒷북이 되므로 전송하지 않고 버립니다. 연결이 오래 끊겼다가 복구됐을 때 지난 알림이 쏟아지는 걸 막습니다."
-                >
-                    <Input
-                        id="ttl"
-                        type="number"
-                        min={1}
-                        max={1440}
-                        value={ttlMinutes}
-                        onChange={(e) => {
-                            setTtlMinutes(Number(e.target.value));
-                            markDirty();
-                        }}
-                        className="max-w-[160px]"
-                    />
-                </Field>
+                    min={1}
+                    max={1440}
+                    value={ttlMinutes}
+                    onChange={(value) => {
+                        setTtlMinutes(value);
+                        markDirty();
+                    }}
+                    className="max-w-[160px]"
+                />
             </Card>
 
             {/* ══ 저장 ══════════════════════════════════ */}

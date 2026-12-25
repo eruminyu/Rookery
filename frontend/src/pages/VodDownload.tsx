@@ -3,6 +3,7 @@ import {
     Download,
     Play,
     AlertCircle,
+    Ban,
     CheckCircle,
     Loader2,
     Pause,
@@ -24,6 +25,14 @@ import { clsx } from "clsx";
 import { formatDuration } from "../utils/format";
 import { getErrorMessage } from "../utils/error";
 import { diagnoseVodError } from "../utils/vodError";
+
+/** 더 진행되지 않는 상태. 다시 받거나 목록에서 정리할 수 있다. */
+const FINISHED_STATES: VodTask["state"][] = ["completed", "error", "cancelled"];
+
+/** 받기 시작하기 전에는 제목을 모른다. 여러 개가 대기 중이면 주소로 구분한다. */
+function getTaskLabel(task: VodTask): string {
+    return task.title && task.title !== "Unknown" ? task.title : task.url;
+}
 
 export default function VodDownload() {
     const {
@@ -75,6 +84,15 @@ export default function VodDownload() {
         }
     };
 
+    // 실패를 알리지 않으면 버튼이 눌리지 않은 것처럼 보인다.
+    const runAction = async (action: Promise<unknown>, failMessage: string) => {
+        try {
+            await action;
+        } catch (err: unknown) {
+            toast.error(getErrorMessage(err, failMessage));
+        }
+    };
+
     const handleCancel = async (taskId: string, title: string) => {
         const ok = await confirm({
             title: "다운로드 취소",
@@ -82,7 +100,7 @@ export default function VodDownload() {
             confirmText: "중단",
             variant: "danger",
         });
-        if (ok) cancelTask(taskId);
+        if (ok) await runAction(cancelTask(taskId), "다운로드를 취소하지 못했습니다.");
     };
 
     const handleRetry = async (taskId: string, title: string) => {
@@ -91,17 +109,17 @@ export default function VodDownload() {
             message: `'${title}'을(를) 다시 다운로드할까요?`,
             confirmText: "재다운로드",
         });
-        if (ok) retryTask(taskId);
+        if (ok) await runAction(retryTask(taskId), "재다운로드 요청에 실패했습니다.");
     };
 
     const handleClearCompleted = async () => {
         const ok = await confirm({
             title: "완료된 작업 정리",
-            message: "완료 및 오류 상태의 작업을 모두 삭제할까요?",
+            message: "완료, 오류, 취소 상태의 작업을 모두 삭제할까요?",
             confirmText: "정리",
             variant: "danger",
         });
-        if (ok) clearCompleted();
+        if (ok) await runAction(clearCompleted(), "작업을 정리하지 못했습니다.");
     };
 
     const handleDragStart = (index: number) => {
@@ -196,7 +214,7 @@ export default function VodDownload() {
                         다운로드 목록
                         <Badge tone="neutral">{tasks.length}</Badge>
                     </h3>
-                    {tasks.some(t => t.state === "completed" || t.state === "error") && (
+                    {tasks.some(t => FINISHED_STATES.includes(t.state)) && (
                         <Button icon={Trash2} onClick={handleClearCompleted}>완료된 작업 정리</Button>
                     )}
                 </div>
@@ -232,10 +250,10 @@ export default function VodDownload() {
                             >
                                 <TaskCard
                                     task={task}
-                                    onCancel={() => handleCancel(task.task_id, task.title)}
-                                    onPause={() => pauseTask(task.task_id)}
-                                    onResume={() => resumeTask(task.task_id)}
-                                    onRetry={() => handleRetry(task.task_id, task.title)}
+                                    onCancel={() => handleCancel(task.task_id, getTaskLabel(task))}
+                                    onPause={() => runAction(pauseTask(task.task_id), "일시정지하지 못했습니다.")}
+                                    onResume={() => runAction(resumeTask(task.task_id), "다운로드를 재개하지 못했습니다.")}
+                                    onRetry={() => handleRetry(task.task_id, getTaskLabel(task))}
                                     onOpenLocation={() => openFileLocation(task.task_id)}
                                     onInspectError={() => inspectTaskError(task)}
                                 />
@@ -280,6 +298,7 @@ function TaskCard({ task, onCancel, onPause, onResume, onRetry, onOpenLocation, 
         completed: "완료",
         error: "오류",
         cancelling: "취소 중",
+        cancelled: "취소됨",
     };
 
     const barColorClass =
@@ -289,7 +308,9 @@ function TaskCard({ task, onCancel, onPause, onResume, onRetry, onOpenLocation, 
                 ? "bg-danger"
                 : task.state === "paused"
                     ? "bg-warn"
-                    : "bg-info";
+                    : task.state === "cancelled"
+                        ? "bg-ink-faint"
+                        : "bg-info";
 
     return (
         <div className="bg-surface-2 border border-line p-4 rounded-[var(--radius-card)] flex items-start gap-4 hover:border-line-strong transition-colors surface-raise">
@@ -309,6 +330,7 @@ function TaskCard({ task, onCancel, onPause, onResume, onRetry, onOpenLocation, 
                 {task.state === "paused" && <Pause className="text-warn w-8 h-8" />}
                 {task.state === "error" && <AlertCircle className="text-danger w-8 h-8" />}
                 {task.state === "idle" && <Clock className="text-ink-faint w-8 h-8" />}
+                {task.state === "cancelled" && <Ban className="text-ink-faint w-8 h-8" />}
                 {task.state === "cancelling" && (
                     <Loader2 className="text-danger w-6 h-6 animate-spin" />
                 )}
@@ -317,7 +339,7 @@ function TaskCard({ task, onCancel, onPause, onResume, onRetry, onOpenLocation, 
             <div className="flex-1 min-w-0 w-full space-y-2">
                 <div className="flex justify-between items-start gap-2">
                     <h4 className="font-semibold text-ink truncate text-sm flex-1">
-                        {task.title}
+                        {getTaskLabel(task)}
                     </h4>
                     <span
                         className={clsx(
@@ -372,9 +394,9 @@ function TaskCard({ task, onCancel, onPause, onResume, onRetry, onOpenLocation, 
                 )}
 
                 {/* 제어 버튼 */}
-                {(task.state === "downloading" || task.state === "paused") && (
+                {(task.state === "idle" || task.state === "downloading" || task.state === "paused") && (
                     <div className="flex gap-2">
-                        {task.state === "downloading" ? (
+                        {task.state === "downloading" && (
                             <button
                                 onClick={onPause}
                                 className="p-1.5 bg-surface-3 hover:bg-surface-4 text-warn border border-line rounded-[var(--radius-control)] transition-colors flex items-center gap-1 text-xs"
@@ -383,7 +405,8 @@ function TaskCard({ task, onCancel, onPause, onResume, onRetry, onOpenLocation, 
                                 <Pause className="w-3 h-3" />
                                 <span>일시정지</span>
                             </button>
-                        ) : (
+                        )}
+                        {task.state === "paused" && (
                             <button
                                 onClick={onResume}
                                 className="p-1.5 bg-surface-3 hover:bg-surface-4 text-ok border border-line rounded-[var(--radius-control)] transition-colors flex items-center gap-1 text-xs"
@@ -404,8 +427,8 @@ function TaskCard({ task, onCancel, onPause, onResume, onRetry, onOpenLocation, 
                     </div>
                 )}
 
-                {/* 재다운로드 및 오류 원인 보기 버튼 (완료/에러 상태일 때만 표시) */}
-                {(task.state === "completed" || task.state === "error") && (
+                {/* 재다운로드 및 오류 원인 보기 버튼 (더 진행되지 않는 상태일 때만 표시) */}
+                {FINISHED_STATES.includes(task.state) && (
                     <div className="flex flex-wrap gap-2">
                         {task.state === "error" && (
                             <button

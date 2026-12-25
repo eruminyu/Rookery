@@ -1,6 +1,7 @@
 import { useState, useEffect } from "react";
 import { createBrowserRouter, RouterProvider, Outlet } from "react-router-dom";
 import { Radio } from "lucide-react";
+import { AppErrorBoundary, PageError, RootError } from "./components/ErrorBoundary";
 import { Layout } from "./components/layout/Layout";
 import { ToastProvider } from "./components/ui/Toast";
 import { ConfirmProvider } from "./components/ui/ConfirmModal";
@@ -54,17 +55,24 @@ const router = createBrowserRouter([
     {
         path: "/",
         element: <RootLayout />,
+        errorElement: <RootError />,
         children: [
             {
                 element: <Layout />,
                 children: [
-                    { index: true, element: <Dashboard /> },
-                    { path: "vod", element: <VodDownload /> },
-                    { path: "archive", element: <ArchivePage /> },
-                    { path: "chat", element: <ChatLogs /> },
-                    { path: "stats", element: <Stats /> },
-                    { path: "settings", element: <Settings /> },
-                    { path: "system-logs", element: <SystemLogs /> },
+                    {
+                        // Layout 안쪽에 두어야 페이지가 실패해도 사이드바가 남는다.
+                        errorElement: <PageError />,
+                        children: [
+                            { index: true, element: <Dashboard /> },
+                            { path: "vod", element: <VodDownload /> },
+                            { path: "archive", element: <ArchivePage /> },
+                            { path: "chat", element: <ChatLogs /> },
+                            { path: "stats", element: <Stats /> },
+                            { path: "settings", element: <Settings /> },
+                            { path: "system-logs", element: <SystemLogs /> },
+                        ],
+                    },
                 ],
             },
         ],
@@ -73,13 +81,15 @@ const router = createBrowserRouter([
 
 function App() {
     return (
-        <ThemeProvider>
-            <ToastProvider>
-                <ConfirmProvider>
-                    <RouterProvider router={router} />
-                </ConfirmProvider>
-            </ToastProvider>
-        </ThemeProvider>
+        <AppErrorBoundary>
+            <ThemeProvider>
+                <ToastProvider>
+                    <ConfirmProvider>
+                        <RouterProvider router={router} />
+                    </ConfirmProvider>
+                </ToastProvider>
+            </ThemeProvider>
+        </AppErrorBoundary>
     );
 }
 

@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useState } from "react";
 import { useBlocker } from "react-router-dom";
 import {
+    AlertTriangle,
     Bell,
     Download,
     Info,
     KeyRound,
     MonitorCog,
     Palette,
+    RotateCcw,
     Settings as SettingsIcon,
     type LucideIcon,
 } from "lucide-react";
@@ -19,7 +21,7 @@ import { InfoTab } from "../components/settings/InfoTab";
 import { NotificationsTab } from "../components/settings/NotificationsTab";
 import { SystemTab } from "../components/settings/SystemTab";
 import { useConfirm } from "../components/ui/ConfirmModal";
-import { Badge, PageHeader } from "../components/ui/primitives";
+import { AlertBanner, Badge, Button, Card, PageHeader } from "../components/ui/primitives";
 import { useToast } from "../components/ui/Toast";
 
 type TabId = "general" | "download" | "auth" | "notifications" | "appearance" | "system" | "info";
@@ -34,6 +36,9 @@ const TABS: { id: TabId; label: string; icon: LucideIcon }[] = [
     { id: "info", label: "정보", icon: Info },
 ];
 
+/** 서버 설정을 고쳐 저장하는 탭. 나머지 탭은 설정을 불러오지 못해도 쓸 수 있다. */
+const SERVER_TABS: TabId[] = ["general", "download", "auth", "notifications"];
+
 const EMPTY_DIRTY: Record<TabId, boolean> = {
     general: false,
     download: false,
@@ -46,6 +51,8 @@ const EMPTY_DIRTY: Record<TabId, boolean> = {
 
 export default function Settings() {
     const [settings, setSettings] = useState<SettingsType | null>(null);
+    const [loading, setLoading] = useState(true);
+    const [loadFailed, setLoadFailed] = useState(false);
     const [activeTab, setActiveTab] = useState<TabId>("general");
     const [dirtyTabs, setDirtyTabs] = useState<Record<TabId, boolean>>(EMPTY_DIRTY);
     const [updateAvailable, setUpdateAvailable] = useState(false);
@@ -53,10 +60,15 @@ export default function Settings() {
     const confirm = useConfirm();
 
     const loadSettings = useCallback(async () => {
+        setLoading(true);
         try {
             setSettings(await api.getSettings());
+            setLoadFailed(false);
         } catch {
+            setLoadFailed(true);
             toast.error("설정을 불러오는 데 실패했습니다.");
+        } finally {
+            setLoading(false);
         }
     }, [toast]);
 
@@ -150,10 +162,29 @@ export default function Settings() {
                 })}
             </nav>
 
-            {activeTab === "general" && <GeneralTab settings={settings} onSaved={loadSettings} onDirtyChange={(dirty) => setTabDirty("general", dirty)} />}
-            {activeTab === "download" && <DownloadTab settings={settings} onSaved={loadSettings} onDirtyChange={(dirty) => setTabDirty("download", dirty)} />}
-            {activeTab === "auth" && <AuthTab settings={settings} onSaved={loadSettings} onDirtyChange={(dirty) => setTabDirty("auth", dirty)} />}
-            {activeTab === "notifications" && <NotificationsTab settings={settings} onSaved={loadSettings} onDirtyChange={(dirty) => setTabDirty("notifications", dirty)} />}
+            {loadFailed && (
+                <AlertBanner
+                    icon={AlertTriangle}
+                    action={<Button icon={RotateCcw} loading={loading} onClick={loadSettings}>다시 불러오기</Button>}
+                >
+                    {settings
+                        ? "설정을 다시 불러오지 못했습니다. 화면의 값이 서버에 저장된 값과 다를 수 있습니다."
+                        : "설정을 불러오지 못했습니다. 지금 저장하면 기본값으로 덮어쓰게 되므로 일반·다운로드·인증·알림 탭을 잠가 두었습니다."}
+                </AlertBanner>
+            )}
+
+            {!settings && !loadFailed && SERVER_TABS.includes(activeTab) && (
+                <Card className="space-y-5" aria-busy="true" aria-label="설정을 불러오는 중">
+                    <div className="skeleton h-5 rounded w-40" />
+                    {[1, 2, 3].map((item) => <div key={item} className="skeleton h-11 rounded" />)}
+                </Card>
+            )}
+
+            {/* 서버 값을 모르는 채로 폼을 그리면 기본값이 저장될 수 있어, 불러온 뒤에만 그린다. */}
+            {settings && activeTab === "general" && <GeneralTab settings={settings} onSaved={loadSettings} onDirtyChange={(dirty) => setTabDirty("general", dirty)} />}
+            {settings && activeTab === "download" && <DownloadTab settings={settings} onSaved={loadSettings} onDirtyChange={(dirty) => setTabDirty("download", dirty)} />}
+            {settings && activeTab === "auth" && <AuthTab settings={settings} onSaved={loadSettings} onDirtyChange={(dirty) => setTabDirty("auth", dirty)} />}
+            {settings && activeTab === "notifications" && <NotificationsTab settings={settings} onSaved={loadSettings} onDirtyChange={(dirty) => setTabDirty("notifications", dirty)} />}
             {activeTab === "appearance" && <AppearanceTab settings={settings} onSaved={loadSettings} onDirtyChange={(dirty) => setTabDirty("appearance", dirty)} />}
             {activeTab === "system" && <SystemTab settings={settings} onSaved={loadSettings} onDirtyChange={(dirty) => setTabDirty("system", dirty)} onUpdateAvailabilityChange={setUpdateAvailable} />}
             {activeTab === "info" && <InfoTab settings={settings} onSaved={loadSettings} onDirtyChange={(dirty) => setTabDirty("info", dirty)} />}

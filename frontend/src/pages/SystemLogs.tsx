@@ -128,11 +128,14 @@ function LogFileListView({ selectedFile, onSelect, toast }: LogFileListViewProps
                     const isLive = file.filename === "service.log";
                     
                     return (
-                        <div
+                        <button
                             key={file.filename}
+                            type="button"
                             onClick={() => onSelect(file)}
+                            aria-current={isSelected}
                             className={clsx(
-                                "flex items-center gap-3 px-4 py-3.5 cursor-pointer transition-colors group",
+                                "w-full text-left flex items-center gap-3 px-4 py-3.5 cursor-pointer transition-colors group",
+                                "focus-visible:-outline-offset-2!", // 목록 밖으로 나간 포커스 링은 잘려 보이지 않는다
                                 isSelected ? "btn-ghost-primary" : "hover:bg-surface-3/70"
                             )}
                         >
@@ -163,7 +166,7 @@ function LogFileListView({ selectedFile, onSelect, toast }: LogFileListViewProps
                             <span className="text-[10px] font-mono text-ink-faint shrink-0">
                                 {formatBytes(file.size_bytes)}
                             </span>
-                        </div>
+                        </button>
                     );
                 })}
             </div>
@@ -254,9 +257,14 @@ function LogContentViewer({ file, toast }: LogContentViewerProps) {
         return colorClass;
     };
 
+    // 검색어는 적힌 글자 그대로 찾는다. 정규식으로 읽으면 "[" 같은 글자에서 오류가 난다.
+    const highlightPattern = searchTerm
+        ? new RegExp(`(${searchTerm.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")})`, "gi")
+        : null;
+
     // 검색어 강조 렌더링
     const renderLineWithHighlight = (line: string, colorClass: string, idx: number) => {
-        if (!searchTerm) {
+        if (!highlightPattern) {
             return (
                 <div key={idx} className={clsx("py-0.5 whitespace-pre-wrap breakdown-all", colorClass)}>
                     {line}
@@ -264,11 +272,12 @@ function LogContentViewer({ file, toast }: LogContentViewerProps) {
             );
         }
 
-        const parts = line.split(new RegExp(`(${searchTerm})`, "gi"));
+        // 묶음 하나로 나눴으므로 홀수 번째 조각이 찾은 부분이다.
+        const parts = line.split(highlightPattern);
         return (
             <div key={idx} className={clsx("py-0.5 whitespace-pre-wrap breakdown-all", colorClass)}>
                 {parts.map((part, i) => 
-                    part.toLowerCase() === searchTerm.toLowerCase() ? (
+                    i % 2 === 1 ? (
                         <mark key={i} className="bg-warn/25 text-warn px-0.5 rounded border-b border-warn/50">
                             {part}
                         </mark>

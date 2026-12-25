@@ -130,11 +130,14 @@ function FileListView({ selectedFile, onSelect, toast }: FileListViewProps) {
                         {channelFiles.map((file) => {
                             const isSelected = selectedFile?.file_id === file.file_id;
                             return (
-                                <div
+                                <button
                                     key={file.file_id}
+                                    type="button"
                                     onClick={() => onSelect(file)}
+                                    aria-current={isSelected}
                                     className={clsx(
-                                        "flex items-center gap-3 px-4 py-3 cursor-pointer transition-colors group",
+                                        "w-full text-left flex items-center gap-3 px-4 py-3 cursor-pointer transition-colors group",
+                                        "focus-visible:-outline-offset-2!", // 목록 밖으로 나간 포커스 링은 잘려 보이지 않는다
                                         isSelected ? "btn-ghost-primary" : "hover:bg-surface-3/70"
                                     )}
                                 >
@@ -159,7 +162,7 @@ function FileListView({ selectedFile, onSelect, toast }: FileListViewProps) {
                                             </span>
                                         </div>
                                     </div>
-                                </div>
+                                </button>
                             );
                         })}
                     </div>

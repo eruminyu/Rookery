@@ -28,6 +28,7 @@ export function AuthTab({ settings, onSaved, onDirtyChange }: Props) {
     const [nickname, setNickname] = useState<string | null>(null);
     const [twitcastingClientId, setTwitcastingClientId] = useState("");
     const [twitcastingClientSecret, setTwitcastingClientSecret] = useState("");
+    const { saving: chzzkSaving, save: saveChzzk } = useSettingsSave(onSaved);
     const { saving: twitcastingSaving, save: saveTwitcasting } = useSettingsSave(onSaved);
     const [xCookieFileSet, setXCookieFileSet] = useState(false);
     const [xCookieUploading, setXCookieUploading] = useState(false);
@@ -70,15 +71,29 @@ export function AuthTab({ settings, onSaved, onDirtyChange }: Props) {
     }, []);
 
     const handleUpdateCookies = async () => {
-        try {
-            await api.updateCookies(nidAut, nidSes);
-            toast.success("쿠키가 저장되었습니다!");
-            setNidAut("");
-            setNidSes("");
-            onSaved();
-        } catch {
-            toast.error("쿠키 저장에 실패했습니다.");
+        const aut = nidAut.trim();
+        const ses = nidSes.trim();
+        const deleting = !aut && !ses;
+        // 서버는 빈 값을 '그대로 유지'로, 둘 다 비면 '삭제'로 받는다. 실수로 누른 저장이 삭제가 되지 않게 묻는다.
+        if (deleting) {
+            const ok = await confirm({
+                title: "치지직 쿠키 삭제",
+                message: "두 칸이 모두 비어 있습니다. 저장된 치지직 쿠키를 삭제할까요?\n삭제하면 비로그인 상태로 동작합니다.",
+                confirmText: "삭제",
+                variant: "danger",
+            });
+            if (!ok) return;
         }
+        await saveChzzk({
+            request: () => api.updateCookies(aut, ses),
+            success: deleting ? "치지직 쿠키가 삭제되었습니다." : "쿠키가 저장되었습니다!",
+            failure: deleting ? "쿠키 삭제에 실패했습니다." : "쿠키 저장에 실패했습니다.",
+            afterSuccess: () => {
+                setNidAut("");
+                setNidSes("");
+                checkCookieStatus();
+            },
+        });
     };
 
     const handleSaveTwitcasting = () => {
@@ -217,7 +232,12 @@ export function AuthTab({ settings, onSaved, onDirtyChange }: Props) {
     return (
         <div className="space-y-6">
             <Card className="space-y-5">
-                <CardHeader icon={KeyRound} title="치지직 (Chzzk)" action={cookieBadge} />
+                <CardHeader
+                    icon={KeyRound}
+                    title="치지직 (Chzzk)"
+                    description="바꿀 쿠키만 입력하면 비워 둔 쪽은 저장된 값을 유지합니다. 둘 다 비우고 저장하면 삭제됩니다."
+                    action={cookieBadge}
+                />
                 <Field label="NID_AUT">
                     <Input type="password" value={nidAut} onChange={(event) => setNidAut(event.target.value)} placeholder="NID_AUT 쿠키 값 입력..." />
                 </Field>
@@ -225,7 +245,7 @@ export function AuthTab({ settings, onSaved, onDirtyChange }: Props) {
                     <Input type="password" value={nidSes} onChange={(event) => setNidSes(event.target.value)} placeholder="NID_SES 쿠키 값 입력..." />
                 </Field>
                 <div className="flex gap-3">
-                    <Button icon={Save} onClick={handleUpdateCookies} className="flex-1">저장</Button>
+                    <Button icon={Save} loading={chzzkSaving} onClick={handleUpdateCookies} className="flex-1">저장</Button>
                     <Button variant="primary" icon={Shield} onClick={() => checkCookieStatus(true)} className="flex-1">검증</Button>
                 </div>
             </Card>

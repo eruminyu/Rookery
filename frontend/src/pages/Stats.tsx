@@ -13,6 +13,7 @@ import {
     Video,
 } from "lucide-react";
 import { api, type ChannelLiveStat, type LiveSession, type StatsResponse } from "../api/client";
+import { PlatformBadge } from "../components/dashboard/ChannelCard";
 import { Button, Card, EmptyState, MetricCard, PageHeader } from "../components/ui/primitives";
 import { useToast } from "../components/ui/Toast";
 import { formatDuration as formatDurationBase, formatBytes, formatDate } from "../utils/format";
@@ -123,9 +124,13 @@ export default function Stats() {
                                             </thead>
                                             <tbody className="divide-y divide-line/70">
                                                 {live.by_channel.map((channel: ChannelLiveStat) => (
-                                                    <tr key={channel.channel_id} className="hover:bg-surface-3/50 transition-colors">
+                                                    <tr key={channel.composite_key ?? channel.channel_id} className="hover:bg-surface-3/50 transition-colors">
                                                         <td className="px-5 py-3.5">
-                                                            <p className="font-medium text-ink">{channel.channel_name}</p>
+                                                            <p className="flex flex-wrap items-center gap-2 font-medium text-ink">
+                                                                {channel.channel_name}
+                                                                {/* 여러 플랫폼에서 같은 ID를 쓰면 이름만으로 구분되지 않는다. 대시보드처럼 치지직은 생략한다. */}
+                                                                {channel.platform && channel.platform !== "chzzk" && <PlatformBadge platform={channel.platform} />}
+                                                            </p>
                                                             <p className="text-[11px] text-ink-faint font-mono mt-0.5">{channel.channel_id}</p>
                                                         </td>
                                                         <td className="px-4 py-3.5 text-right text-ink-muted font-mono">{channel.session_count}회</td>

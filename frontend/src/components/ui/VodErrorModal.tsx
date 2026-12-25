@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { AlertCircle, Check, Copy, ExternalLink, KeyRound, RotateCw, X } from "lucide-react";
 import type { VodTask } from "../../api/client";
+import { copyText } from "../../utils/clipboard";
+import { getErrorMessage } from "../../utils/error";
 import { diagnoseVodError } from "../../utils/vodError";
 import { Badge, Button } from "./primitives";
 import { useToast } from "./Toast";
@@ -40,14 +42,13 @@ export function VodErrorModal({ task, onClose, onRetry }: VodErrorModalProps) {
             `[원인] ${diagnosis.summary}`,
             `[상세 오류] ${diagnosis.rawMessage}`,
         ].join("\n");
-        try {
-            await navigator.clipboard.writeText(text);
-            setCopied(true);
-            toast.success("오류 상세 내용이 클립보드에 복사되었습니다.");
-            setTimeout(() => setCopied(false), 2000);
-        } catch {
+        if (!(await copyText(text))) {
             toast.error("클립보드 복사에 실패했습니다.");
+            return;
         }
+        setCopied(true);
+        toast.success("오류 상세 내용이 클립보드에 복사되었습니다.");
+        setTimeout(() => setCopied(false), 2000);
     };
 
     const handleRetryClick = async () => {
@@ -56,8 +57,8 @@ export function VodErrorModal({ task, onClose, onRetry }: VodErrorModalProps) {
             await onRetry(task.task_id);
             toast.success("다운로드를 다시 시작했습니다.");
             onClose();
-        } catch {
-            toast.error("재다운로드 요청에 실패했습니다.");
+        } catch (error) {
+            toast.error(getErrorMessage(error, "재다운로드 요청에 실패했습니다."));
         } finally {
             setRetrying(false);
         }

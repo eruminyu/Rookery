@@ -52,11 +52,16 @@ export interface Channel {
     last_error?: string;
 }
 
+/** 녹화 시작·중지 결과. 서버는 요청을 들어주지 못했을 때도 HTTP 200으로 답하고 error에 이유를 적는다. */
+export interface RecordingActionResult {
+    error?: string;
+}
+
 export interface VodTask {
     task_id: string;
     url: string;
     title: string;
-    state: "idle" | "downloading" | "paused" | "completed" | "error" | "cancelling";
+    state: "idle" | "downloading" | "paused" | "completed" | "error" | "cancelling" | "cancelled";
     progress: number;
     quality: string;
     output_path: string | null;
@@ -244,6 +249,9 @@ export interface MessagesResponse {
 // ── Stats Types ─────────────────────────────────────────
 
 export interface ChannelLiveStat {
+    /** 구버전 서버에는 없다. 그때는 channel_id로 묶어 주므로 겹치지 않는다. */
+    composite_key?: string;
+    platform?: Platform;
     channel_id: string;
     channel_name: string;
     session_count: number;
@@ -293,6 +301,8 @@ export interface UpdateInfo {
     published_at: string;
     download_url: string;
     checked_at: string | null;
+    /** 마지막 확인이 실패한 이유. 성공했으면 null. */
+    check_error?: string | null;
     environment: "windows-exe" | "linux-native";
 }
 
@@ -333,11 +343,11 @@ export const api = {
 
     // Recording
     startRecording: async (channel_id: string) => {
-        const res = await client.post(`/stream/record/${encodeURIComponent(channel_id)}/start`);
+        const res = await client.post<RecordingActionResult>(`/stream/record/${encodeURIComponent(channel_id)}/start`);
         return res.data;
     },
     stopRecording: async (channel_id: string) => {
-        const res = await client.post(`/stream/record/${encodeURIComponent(channel_id)}/stop`);
+        const res = await client.post<RecordingActionResult>(`/stream/record/${encodeURIComponent(channel_id)}/stop`);
         return res.data;
     },
     stopAllRecordings: async () => {

@@ -15,6 +15,12 @@ interface Props {
     onUpdateAvailabilityChange?: (available: boolean) => void;
 }
 
+/** 확인하지 못했을 때 서버는 최신 버전 자리에 지금 버전을 채워 보낸다. 그대로 보여 주면 최신으로 오해한다. */
+function describeLatest(info: UpdateInfo | null): string {
+    if (info?.check_error && !info.has_update) return "확인 실패";
+    return info?.latest_version ? `v${info.latest_version}` : "확인 중...";
+}
+
 export function SystemTab({ onDirtyChange, onUpdateAvailabilityChange }: Props) {
     const toast = useToast();
     const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
@@ -38,7 +44,8 @@ export function SystemTab({ onDirtyChange, onUpdateAvailabilityChange }: Props) 
             const info = await api.checkUpdateNow();
             setUpdateInfo(info);
             onUpdateAvailabilityChange?.(info.has_update);
-            toast.success(info.has_update ? "새로운 버전이 있습니다!" : "최신 버전을 사용 중입니다.");
+            if (info.check_error) toast.error(`업데이트를 확인하지 못했습니다. ${info.check_error}`);
+            else toast.success(info.has_update ? "새로운 버전이 있습니다!" : "최신 버전을 사용 중입니다.");
         } catch (error) {
             toast.error(getErrorMessage(error, "업데이트 확인에 실패했습니다."));
         } finally {
@@ -57,9 +64,12 @@ export function SystemTab({ onDirtyChange, onUpdateAvailabilityChange }: Props) 
                     </div>
                     <div className="text-right">
                         <h4 className="text-sm font-medium text-ink mb-1">최신 릴리즈</h4>
-                        <p className="text-xs text-ink-faint font-mono">{updateInfo?.latest_version ? `v${updateInfo.latest_version}` : "확인 중..."}</p>
+                        <p className="text-xs text-ink-faint font-mono">{describeLatest(updateInfo)}</p>
                     </div>
                 </div>
+                {updateInfo?.check_error && (
+                    <p className="text-xs text-danger wrap-break-word">업데이트를 확인하지 못했습니다. {updateInfo.check_error}</p>
+                )}
 
                 <div className="flex flex-col sm:flex-row gap-3">
                     <Button icon={RefreshCcw} loading={checkingUpdate} onClick={handleCheckUpdate} className="flex-1">

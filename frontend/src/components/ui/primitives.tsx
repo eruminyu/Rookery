@@ -277,7 +277,7 @@ export function Field({
             </label>
             {children}
             {error ? (
-                <p className="text-xs text-danger">{error}</p>
+                <p id={htmlFor && `${htmlFor}-error`} className="text-xs text-danger">{error}</p>
             ) : (
                 hint && <p className="text-xs text-ink-faint leading-relaxed">{hint}</p>
             )}
@@ -323,7 +323,7 @@ export const Input = forwardRef<HTMLInputElement, InputHTMLAttributes<HTMLInputE
                 className={clsx(
                     "w-full bg-surface-3 border border-line-strong rounded-[var(--radius-control)]",
                     "px-3 py-2.5 text-[14px] text-ink placeholder:text-ink-faint",
-                    "transition-colors input-focus",
+                    "transition-colors input-focus aria-invalid:border-danger",
                     "disabled:opacity-50 disabled:cursor-not-allowed",
                     className,
                 )}
@@ -332,6 +332,62 @@ export const Input = forwardRef<HTMLInputElement, InputHTMLAttributes<HTMLInputE
         );
     },
 );
+
+/**
+ * 범위가 정해진 정수를 받는 입력 행.
+ *
+ * min/max는 서버가 받는 범위(backend/app/api/settings의 Field)와 같아야 저장 전에 막을 수 있다.
+ * 값은 입력한 글자 그대로 둔다. 숫자로 바꿔 들고 있으면 칸을 비우는 순간 다른 수로 바뀌어
+ * 새로 적기 어렵다.
+ */
+export const NumberField = forwardRef<HTMLInputElement, {
+    label: string;
+    hint?: ReactNode;
+    value: string;
+    onChange: (value: string) => void;
+    min: number;
+    max: number;
+    className?: string;
+}>(function NumberField({ label, hint, value, onChange, min, max, className }, ref) {
+    const id = useId();
+    // 10을 적으려고 1을 누른 순간부터 틀렸다고 하지 않도록, 칸을 벗어나거나 저장할 때부터 알린다.
+    const [checked, setChecked] = useState(false);
+    const number = Number(value);
+    const valid = value !== "" && Number.isInteger(number) && number >= min && number <= max;
+    const showError = checked && !valid;
+
+    return (
+        <Field
+            label={label}
+            hint={hint}
+            htmlFor={id}
+            error={showError ? `${min}~${max} 사이의 정수로 입력하세요.` : undefined}
+        >
+            <Input
+                ref={ref}
+                id={id}
+                type="number"
+                required
+                min={min}
+                max={max}
+                value={value}
+                onChange={(event) => onChange(event.target.value)}
+                onBlur={() => {
+                    setChecked(true);
+                    // "030"처럼 같은 수를 다르게 적은 것이 변경사항으로 남지 않게 한다.
+                    if (valid && String(number) !== value) onChange(String(number));
+                }}
+                onInvalid={(event) => {
+                    event.preventDefault();
+                    setChecked(true);
+                }}
+                aria-invalid={showError}
+                aria-describedby={showError ? `${id}-error` : undefined}
+                className={className}
+            />
+        </Field>
+    );
+});
 
 export const Select = forwardRef<HTMLSelectElement, SelectHTMLAttributes<HTMLSelectElement> & {
     options: { value: string; label: string }[];
@@ -514,6 +570,27 @@ export function StatusDot({
             />
             {label}
         </span>
+    );
+}
+
+/* ── AlertBanner ────────────────────────────────────── */
+
+/** 화면 위쪽에 두는 오류 안내 줄. action에는 다시 시도 버튼 등을 둔다. */
+export function AlertBanner({
+    icon,
+    children,
+    action,
+}: {
+    icon: LucideIcon;
+    children: ReactNode;
+    action?: ReactNode;
+}) {
+    return (
+        <div role="alert" className="flex flex-wrap items-center gap-3 px-4 py-3 bg-danger/10 border border-danger/20 rounded-[var(--radius-card)] text-danger text-sm">
+            {createElement(icon, { className: "w-5 h-5 shrink-0" })}
+            <span className="flex-1 min-w-[200px] leading-relaxed break-keep">{children}</span>
+            {action}
+        </div>
     );
 }
 

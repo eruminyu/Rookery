@@ -169,14 +169,12 @@ interface DirInputProps {
     value: string;
     onChange: (v: string) => void;
     placeholder?: string;
-    focusBorderColor?: string;
 }
 
 export function DirInput({
     value,
     onChange,
     placeholder = "경로 입력...",
-    focusBorderColor = "focus:border-[#00FFA3]",
 }: DirInputProps) {
     const [showBrowser, setShowBrowser] = useState(false);
 
@@ -187,7 +185,7 @@ export function DirInput({
                     type="text"
                     value={value}
                     onChange={(e) => onChange(e.target.value)}
-                    className={`flex-1 font-mono text-sm ${focusBorderColor}`}
+                    className="flex-1 font-mono text-sm"
                     placeholder={placeholder}
                 />
                 <Button type="button" icon={FolderOpen} onClick={() => setShowBrowser(true)} className="px-3 shrink-0" title="폴더 찾아보기">

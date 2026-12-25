@@ -1,23 +1,24 @@
 import { AlertCircle, AlertTriangle, Eye, GripVertical, MessageSquare, Play, Square, Trash2, Users, Video } from "lucide-react";
 import { clsx } from "clsx";
-import { getChannelKey } from "../../utils/channel";
+import { getChannelKey, isRecording } from "../../utils/channel";
 import { formatDuration } from "../../utils/format";
 import { TagManager } from "../ui/TagManager";
 import { Button, Card, Switch } from "../ui/primitives";
 import { PlatformBadge, RecordingStats, type ChannelItemProps, useRecordingDuration } from "./ChannelCard";
 
 export function ChannelRow(props: ChannelItemProps) {
-    const { channel, onStartRecord, onStopRecord, onRemove, onToggleAutoRecord, isActionLoading, globalTags, onAddTag, onRemoveTag, onCreateTag, onReorderPointerDown, onReorderPointerMove, onReorderPointerUp, onReorderMouseMove, onReorderMouseUp, onReorderKeyDown, isDragging, isDropTarget } = props;
+    const { channel, receivedAt, onStartRecord, onStopRecord, onRemove, onToggleAutoRecord, isActionLoading, globalTags, onAddTag, onRemoveTag, onCreateTag, onReorderPointerDown, onReorderPointerMove, onReorderPointerUp, onReorderMouseMove, onReorderMouseUp, onReorderKeyDown, isDragging, isDropTarget } = props;
     const displayName = channel.channel_name || channel.channel_id;
     const platform = channel.platform || "chzzk";
-    const duration = useRecordingDuration(channel);
+    const recording = isRecording(channel);
+    const duration = useRecordingDuration(channel, receivedAt);
 
     return (
         <Card
             padded={false}
             className={clsx(
                 "overflow-hidden transition-all group flex min-h-[150px] min-w-[900px]",
-                channel.recording?.is_recording && "animate-pulse-border",
+                recording && "animate-pulse-border",
                 isDragging && "opacity-45",
                 isDropTarget && "ring-2 ring-[var(--primary)] ring-offset-2 ring-offset-surface-0",
             )}
@@ -47,7 +48,7 @@ export function ChannelRow(props: ChannelItemProps) {
                 ) : (
                     <div className="w-full h-full flex flex-col items-center justify-center text-ink-faint bg-linear-to-br from-surface-2 to-surface-0">
                         <AlertCircle className="w-8 h-8 mb-2 opacity-40" />
-                        <span className="text-xs font-semibold tracking-wider opacity-60">OFFLINE</span>
+                        <span className="text-xs font-semibold tracking-wider opacity-60">{channel.is_live ? "썸네일 없음" : "OFFLINE"}</span>
                     </div>
                 )}
                 {channel.is_live && <span className="absolute top-2 left-2 bg-live text-white text-[10px] font-bold px-2 py-0.5 rounded-sm animate-pulse">● LIVE</span>}
@@ -85,7 +86,7 @@ export function ChannelRow(props: ChannelItemProps) {
                 </div>
 
                 <div className="w-64 border-l border-line pl-4 shrink-0 space-y-2">
-                    {channel.recording?.is_recording ? (
+                    {recording ? (
                         <>
                             <div className="flex items-center gap-2">
                                 <div className="flex-1 bg-danger/10 border border-danger/20 rounded-[var(--radius-control)] p-2 flex items-center justify-center gap-2 text-xs text-live animate-pulse"><Video className="w-3 h-3" /> {formatDuration(duration)}</div>

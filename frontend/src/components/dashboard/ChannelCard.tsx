@@ -3,7 +3,7 @@ import { AlertCircle, AlertTriangle, Eye, GripVertical, MessageSquare, Play, Squ
 import { clsx } from "clsx";
 import { PLATFORM_LABELS, type Channel, type Platform } from "../../api/client";
 import type { ReorderProps } from "../../hooks/useChannelReorder";
-import { getChannelKey } from "../../utils/channel";
+import { getChannelKey, isRecording } from "../../utils/channel";
 import { formatBytes, formatDuration } from "../../utils/format";
 import { TagManager } from "../ui/TagManager";
 import { Button, Card, Switch } from "../ui/primitives";
@@ -17,6 +17,8 @@ const PLATFORM_BADGE_STYLES: Record<Platform, string> = {
 
 export interface ChannelItemProps extends ReorderProps {
     channel: Channel;
+    /** channel을 받은 시각(performance.now 기준). */
+    receivedAt: number;
     onStartRecord: (channel: Channel) => void;
     onStopRecord: (channel: Channel) => void;
     onRemove: (channel: Channel) => void;
@@ -28,24 +30,24 @@ export interface ChannelItemProps extends ReorderProps {
     onCreateTag: (tag: string) => void;
 }
 
-export function useRecordingDuration(channel: Channel) {
-    const [duration, setDuration] = useState(channel.recording?.duration_seconds ?? 0);
+/**
+ * 서버가 알려 준 경과 시간에 그 뒤로 흐른 시간을 더한다.
+ *
+ * start_time에는 시간대가 없다. 브라우저에서 해석하면 서버와 시간대가 다를 때 그만큼 어긋난다.
+ */
+export function useRecordingDuration(channel: Channel, receivedAt: number) {
+    const recording = isRecording(channel);
+    const [now, setNow] = useState(() => performance.now());
 
     useEffect(() => {
-        const startTime = channel.recording?.start_time;
-        if (!channel.recording?.is_recording || !startTime) {
-            setDuration(channel.recording?.duration_seconds ?? 0);
-            return;
-        }
-        // SSE 갱신 간격과 무관하게 실제 시작 시각을 기준으로 초 단위를 맞춘다.
-        const startMs = new Date(startTime).getTime();
-        const tick = () => setDuration(Math.floor((Date.now() - startMs) / 1000));
+        if (!recording) return;
+        const tick = () => setNow(performance.now());
         tick();
         const timer = setInterval(tick, 1000);
         return () => clearInterval(timer);
-    }, [channel.recording?.is_recording, channel.recording?.start_time]);
+    }, [recording, receivedAt]);
 
-    return duration;
+    return (channel.recording?.duration_seconds ?? 0) + Math.max(0, now - receivedAt) / 1000;
 }
 
 export function PlatformBadge({ platform }: { platform: Platform }) {
@@ -57,7 +59,7 @@ export function PlatformBadge({ platform }: { platform: Platform }) {
 }
 
 export function RecordingStats({ channel }: { channel: Channel }) {
-    if (!channel.recording?.is_recording) return null;
+    if (!channel.recording || !isRecording(channel)) return null;
     return (
         <div className="grid grid-cols-3 gap-2 text-xs">
             <div className="bg-surface-3 border border-line rounded px-2 py-1">
@@ -77,17 +79,18 @@ export function RecordingStats({ channel }: { channel: Channel }) {
 }
 
 export function ChannelCard(props: ChannelItemProps) {
-    const { channel, onStartRecord, onStopRecord, onRemove, onToggleAutoRecord, isActionLoading, globalTags, onAddTag, onRemoveTag, onCreateTag, onReorderPointerDown, onReorderPointerMove, onReorderPointerUp, onReorderMouseMove, onReorderMouseUp, onReorderKeyDown, isDragging, isDropTarget } = props;
+    const { channel, receivedAt, onStartRecord, onStopRecord, onRemove, onToggleAutoRecord, isActionLoading, globalTags, onAddTag, onRemoveTag, onCreateTag, onReorderPointerDown, onReorderPointerMove, onReorderPointerUp, onReorderMouseMove, onReorderMouseUp, onReorderKeyDown, isDragging, isDropTarget } = props;
     const displayName = channel.channel_name || channel.channel_id;
     const platform = channel.platform || "chzzk";
-    const duration = useRecordingDuration(channel);
+    const recording = isRecording(channel);
+    const duration = useRecordingDuration(channel, receivedAt);
 
     return (
         <Card
             padded={false}
             className={clsx(
                 "overflow-hidden transition-all group flex flex-col",
-                channel.recording?.is_recording && "animate-pulse-border",
+                recording && "animate-pulse-border",
                 isDragging && "opacity-45 scale-[0.985]",
                 isDropTarget && "ring-2 ring-[var(--primary)] ring-offset-2 ring-offset-surface-0",
             )}
@@ -99,14 +102,14 @@ export function ChannelCard(props: ChannelItemProps) {
                 ) : (
                     <div className="w-full h-full flex flex-col items-center justify-center text-ink-faint bg-linear-to-br from-surface-2 to-surface-0">
                         <AlertCircle className="w-10 h-10 mb-2 opacity-40" />
-                        <span className="text-xs font-semibold tracking-wider opacity-60">OFFLINE</span>
+                        <span className="text-xs font-semibold tracking-wider opacity-60">{channel.is_live ? "썸네일 없음" : "OFFLINE"}</span>
                     </div>
                 )}
 
                 {channel.is_live && (
                     <div className="absolute top-2 left-2 flex gap-1.5">
                         <span className="bg-live text-white text-[10px] font-bold px-2 py-0.5 rounded-sm shadow-lg animate-pulse">● LIVE</span>
-                        {channel.recording?.is_recording && <span className="bg-ok text-surface-0 text-[10px] font-bold px-2 py-0.5 rounded-sm">REC</span>}
+                        {recording && <span className="bg-ok text-surface-0 text-[10px] font-bold px-2 py-0.5 rounded-sm">REC</span>}
                     </div>
                 )}
 
@@ -174,7 +177,7 @@ export function ChannelCard(props: ChannelItemProps) {
                 </div>
 
                 <div className="mt-auto space-y-2">
-                    {channel.recording?.is_recording ? (
+                    {recording ? (
                         <>
                             <div className="flex items-center gap-2">
                                 <div className="flex-1 bg-danger/10 border border-danger/20 rounded-[var(--radius-control)] p-2 flex items-center justify-center gap-2 text-xs text-live animate-pulse"><Video className="w-3 h-3" /> {formatDuration(duration)}</div>

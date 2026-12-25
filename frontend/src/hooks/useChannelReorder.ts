@@ -63,8 +63,9 @@ export function useChannelReorder(channels: Channel[]) {
 
     const moveChannel = (sourceKey: string, targetKey: string) => {
         setOrder((previous) => {
+            // 옮길 채널을 빼기 전의 자리를 쓴다. 뺀 뒤에 찾으면 뒤로 끌 때 한 칸 앞에 놓여 맨 끝으로 보낼 수 없다.
+            const targetIndex = previous.indexOf(targetKey);
             const next = previous.filter((key) => key !== sourceKey);
-            const targetIndex = next.indexOf(targetKey);
             next.splice(targetIndex < 0 ? next.length : targetIndex, 0, sourceKey);
             writeStoredOrder(next);
             return next;
