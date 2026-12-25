@@ -23,7 +23,7 @@ curl -fsSL https://raw.githubusercontent.com/eruminyu/Rookery/main/scripts/manag
 **자동으로 처리되는 것**
 
 - Ubuntu / Debian / CentOS / Fedora / Arch / macOS 감지
-- Python 3.10+, ffmpeg 6+, Node.js 20+ 설치
+- Python 3.11~3.13(없으면 3.12), ffmpeg 6+, Node.js 20+ 설치
 - 프론트엔드 빌드 (React → 정적 파일) 및 Python 가상환경 구성
 - systemd 서비스 등록 (선택, 부팅 시 자동 실행)
 - 헬스체크로 정상 기동 확인
@@ -36,7 +36,7 @@ curl -fsSL https://raw.githubusercontent.com/eruminyu/Rookery/main/scripts/manag
 ```bash
 rookery status          # 상태 요약
 rookery status --full   # 상세 점검 (프로세스·DB·디스크·로그)
-rookery update          # 최신 버전으로 갱신 후 재시작
+rookery update          # 최신 버전으로 갱신 (yt-dlp 포함), 바뀐 것이 있으면 재시작
 rookery start           # 시작
 rookery stop            # 중지
 rookery restart         # 재시작
@@ -45,6 +45,10 @@ rookery service install # systemd 등록
 rookery service remove  # systemd 해제
 rookery uninstall       # 제거 (녹화 파일·데이터는 유지)
 ```
+
+> **녹화 중에 중지하거나 업데이트하면** 녹화를 마무리해 파일과 이력을 저장한 뒤 끝냅니다. 그동안 최대
+> 90초가 걸릴 수 있습니다. 예전에 등록한 서비스에는 이 설정이 없으며, 다음에 `rookery update`를
+> 실행할 때 자동으로 추가됩니다.
 
 > **`rookery: command not found` 가 나온다면** 코드를 `git pull` 로만 갱신해 와서
 > 명령이 한 번도 등록되지 않은 경우입니다. 아래 원라이너가 업데이트를 겸하며
@@ -65,7 +69,7 @@ rookery uninstall       # 제거 (녹화 파일·데이터는 유지)
 
 ```bash
 # 설치 경로 변경 (기본: ~/rookery)
-INSTALL_DIR=/opt/rookery curl -fsSL https://raw.githubusercontent.com/eruminyu/Rookery/main/scripts/manage.sh | bash
+curl -fsSL https://raw.githubusercontent.com/eruminyu/Rookery/main/scripts/manage.sh | INSTALL_DIR=/opt/rookery bash
 
 # 명시적으로 설치만 수행 (업데이트 판단 없이)
 curl -fsSL https://raw.githubusercontent.com/eruminyu/Rookery/main/scripts/manage.sh | bash -s -- install
@@ -91,10 +95,9 @@ sudo apt-get install -y python3.12 python3.12-venv ffmpeg git
 git clone https://github.com/eruminyu/Rookery.git
 cd Rookery
 
-# 프론트엔드 빌드
+# 프론트엔드 빌드 (결과물은 backend/app/static/에 바로 생긴다)
 cd frontend
 npm ci && npm run build
-cp -r dist ../backend/app/static
 cd ..
 
 # Python 의존성 설치
@@ -130,6 +133,9 @@ WorkingDirectory=/home/ubuntu/Rookery/backend
 ExecStart=/home/ubuntu/Rookery/.venv/bin/python run.py
 Restart=on-failure
 RestartSec=10
+# 멈출 때 앱이 녹화를 마무리할 시간을 준다
+KillMode=mixed
+TimeoutStopSec=90
 
 [Install]
 WantedBy=multi-user.target
@@ -177,10 +183,10 @@ sudo firewall-cmd --reload
 완전히 지우고 다시 깔아야 한다면:
 
 ```bash
-# 1. 서비스와 실행 환경 정리 (녹화 파일과 data/ 는 남습니다)
+# 1. 서비스와 실행 환경 정리 (녹화 파일과 데이터는 남고, 어디에 있는지 알려 줍니다)
 rookery uninstall
 
-# 2. 저장소까지 지우려면
+# 2. 저장소까지 지우려면 (채널 목록·이력과, 저장 폴더가 이 안에 있으면 녹화 파일도 함께 사라집니다)
 rm -rf ~/rookery
 
 # 3. 재설치
@@ -204,4 +210,4 @@ curl -fsSL https://raw.githubusercontent.com/eruminyu/Rookery/main/scripts/manag
 | `ffmpeg` 명령 없음 | `sudo apt install ffmpeg` |
 | 포트 접속 불가 | 방화벽 확인, `sudo ufw allow 8000/tcp` |
 | `address already in use` 오류 | `sudo systemctl stop rookery` 후 재실행 |
-| Permission denied | `chown -R $USER:$USER ./recordings ./data ./logs` |
+| Permission denied | 저장소 폴더에서 `sudo chown -R $USER:$USER backend/recordings backend/data logs` |

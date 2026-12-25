@@ -78,7 +78,7 @@ Bot은 원격 제어가 필요할 때만 펼치는 선택 항목입니다.
 - 라이브는 TS 권장, MKV 및 MP4 선택 가능
 - 녹화·치지직 VOD·외부 URL의 저장 경로를 각각 분리 가능
 
-TS와 MKV는 비정상 종료 시에도 이미 받은 구간을 보존하기 쉬워 라이브 녹화에 적합합니다. MP4는 호환성이 좋지만 라이브 중단 시 손상될 수 있어 VOD에 권장합니다.
+라이브 녹화는 어느 포맷을 고르든 도중에 끊겨도 그때까지 받은 구간을 재생할 수 있게 저장합니다. 기본값은 TS입니다.
 
 ### VOD 다운로드 큐
 
@@ -154,6 +154,8 @@ Python을 별도로 설치하지 않고 사용할 수 있는 방법입니다.
 
 Windows Defender가 서명되지 않은 실행 파일을 경고할 수 있습니다. 소스를 확인한 뒤 신뢰할 수 있을 때만 **추가 정보 → 실행**을 선택하세요.
 
+앱이 `Rookery.exe` 옆 `bin/`에 내려받은 `yt-dlp.exe`는 나온 지 30일이 지나면 자동으로 최신 버전으로 바뀝니다. 직접 설치해 PATH에 둔 yt-dlp는 건드리지 않습니다.
+
 ### Linux / macOS
 
 ```bash
@@ -176,7 +178,7 @@ rookery --help     # 전체 명령
 설치 경로는 기본이 `~/rookery`이며 `INSTALL_DIR`로 바꿀 수 있습니다.
 
 ```bash
-INSTALL_DIR=/opt/rookery curl -fsSL https://raw.githubusercontent.com/eruminyu/Rookery/main/scripts/manage.sh | bash
+curl -fsSL https://raw.githubusercontent.com/eruminyu/Rookery/main/scripts/manage.sh | INSTALL_DIR=/opt/rookery bash
 ```
 
 자세한 내용은 [Linux 설치 가이드](docs/linux-guide.md)를 참고하세요.
@@ -187,7 +189,7 @@ INSTALL_DIR=/opt/rookery curl -fsSL https://raw.githubusercontent.com/eruminyu/R
 
 | 항목 | 요구 버전·설명 |
 |---|---|
-| Python | 3.12.10 권장 (`backend/.python-version`) |
+| Python | 3.11~3.13, 3.12 권장 (`backend/.python-version`) |
 | Node.js | 20 이상 (22 또는 24 LTS 권장) |
 | FFmpeg | 6 이상 |
 | yt-dlp | Python 요구 패키지에 포함되며 실행 파일을 PATH 또는 `bin/`에서 탐색 |
@@ -210,8 +212,10 @@ cd frontend
 npm ci
 npm run build
 cd ..
-backend\.venv\Scripts\python -m uvicorn app.main:app --app-dir backend
+backend\.venv\Scripts\python backend\run.py
 ```
+
+Windows에서는 `scripts\manage.bat install`이 가상환경 생성부터 빌드까지 한 번에 처리합니다. 이후 `scripts\manage.bat start`로 실행하고 `scripts\manage.bat update`로 갱신합니다.
 
 Linux / macOS:
 
@@ -221,10 +225,12 @@ cd frontend
 npm ci
 npm run build
 cd ..
-backend/.venv/bin/python -m uvicorn app.main:app --app-dir backend
+backend/.venv/bin/python backend/run.py
 ```
 
 `npm run build`의 결과는 `backend/app/static/`에 생성되며 FastAPI가 같은 포트에서 UI와 API를 함께 제공합니다.
+
+> Rookery에는 로그인이 없고, `run.py`는 기본으로 같은 네트워크의 다른 기기에서도 접속을 받습니다. 이 PC에서만 쓰려면 `.env`에 `HOST=127.0.0.1`을 적으세요. `scripts\manage.bat start`는 `HOST`를 따로 정하지 않으면 이 PC에서만 접속할 수 있게 실행합니다.
 
 ### 개발 모드
 
@@ -232,7 +238,7 @@ backend/.venv/bin/python -m uvicorn app.main:app --app-dir backend
 
 ```powershell
 # terminal 1
-backend\.venv\Scripts\python -m uvicorn app.main:app --reload --app-dir backend
+backend\.venv\Scripts\python -m uvicorn app.main:app --reload --app-dir backend --timeout-graceful-shutdown 5
 
 # terminal 2
 cd frontend
@@ -276,6 +282,7 @@ Bot 토큰과 알림 채널 ID 또는 Webhook URL 중 하나를 입력합니다.
 자주 사용하는 환경 변수:
 
 ```dotenv
+HOST=0.0.0.0
 PORT=8000
 FFMPEG_PATH=ffmpeg
 DOWNLOAD_DIR=./recordings
@@ -284,14 +291,19 @@ RECORDING_QUALITY=best
 MONITOR_INTERVAL=30
 ```
 
+- `HOST`: 접속을 받을 주소. `127.0.0.1`이면 이 PC에서만 접속할 수 있습니다.
+- `ALLOWED_ORIGINS`: 다른 웹사이트가 앱의 설정이나 채널을 바꾸려는 요청은 403으로 거부합니다. 리버스 프록시로 접속했는데 저장이나 녹화 버튼이 403으로 거부되면, 프록시가 `Host`나 `X-Forwarded-Host` 헤더로 원래 주소를 넘기게 하거나 `ALLOWED_ORIGINS=https://rookery.example.com`처럼 접속 주소를 적고 다시 시작하세요. 여러 개는 쉼표로 구분합니다.
+
 기본 데이터 위치:
 
 | 경로 | 내용 |
 |---|---|
 | `backend/data/rookery.db` | 채널, 녹화·VOD 이력, 태그, 알림 큐 |
-| `backend/recordings/` | 기본 녹화·다운로드 파일 |
+| `recordings/` | 기본 녹화·다운로드 파일. 앱을 시작한 폴더 아래에 생기므로 `rookery` 명령으로 실행하면 `backend/recordings/` |
 | `logs/` | 서비스 로그 (프로젝트 루트 기준) |
 | `{DOWNLOAD_DIR}/x_spaces_urls/` | 캡처된 X Spaces master URL 백업 |
+
+Windows 실행 파일은 `data/`와 `logs/`를 `Rookery.exe` 옆에 만듭니다. 2.0.13까지는 로그가 `%TEMP%\logs`에 쌓였습니다.
 
 저장 구조와 마이그레이션은 [스토리지 문서](docs/storage.md)를 참고하세요.
 

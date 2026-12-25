@@ -8,7 +8,6 @@ v2.0.0부터 영속 상태를 SQLite 파일 하나로 통합했다.
 |-----------|------|
 | `.exe` (PyInstaller) | `<exe 폴더>/data/rookery.db` |
 | 개발 환경 | `backend/data/rookery.db` |
-| Docker | `/app/backend/data/rookery.db` (`./data` 볼륨에 마운트) |
 
 `sqlite3`는 Python 표준 라이브러리이므로 단일 exe 빌드나 리눅스 설치에
 추가 요구사항이 생기지 않는다.
@@ -38,7 +37,9 @@ WAL이 본 파일로 합쳐지므로, **백업은 앱을 종료한 뒤 `.db` 파
 - 원본 JSON은 **삭제하지 않고** `.migrated` 접미사를 붙여 보관한다.
   (예: `channels.json` → `channels.json.migrated`)
 - 한 파일이 깨져 있어도 나머지 파일은 계속 이관한다.
-- 완료되면 `meta` 테이블에 기록되어 다시 실행되지 않는다.
+- 실패한 파일은 다음 실행 때 다시 시도한다. 그 사이 새로 쌓인 데이터는 그대로 두고
+  없는 항목만 더한다.
+- 모두 끝나면 `meta` 테이블에 기록되어 다시 실행되지 않는다.
 
 레거시 채널 키(`:` 없는 구버전 Chzzk 키)는 이관 과정에서
 `chzzk:<채널ID>` 형식으로 자동 변환된다.

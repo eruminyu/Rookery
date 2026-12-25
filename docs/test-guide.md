@@ -11,7 +11,7 @@
 > [!NOTE]
 > **빌드 후 테스트부터는 `.env`를 직접 편집하지 않아도 됩니다.**
 > 서버 최초 실행 시 브라우저에 **초기 설정 마법사**가 자동으로 표시되어 저장 경로, 품질, 인증 쿠키를 UI에서 설정할 수 있습니다.
-> 마법사를 다시 띄우고 싶으면 `data/.setup_complete` 파일을 삭제하세요.
+> 마법사를 다시 띄우고 싶으면 `.env` 파일을 다른 곳으로 옮기고 다시 시작하세요. 설정과 인증 정보가 들어 있으니 지우지 말고 보관하세요.
 
 ---
 
@@ -78,11 +78,11 @@ cd c:\Project\Rookery\backend
 2. Step 1: 저장 경로 입력, 품질/포맷 선택
 3. Step 2: 치지직 쿠키 입력 또는 건너뛰기
 4. Step 3: 설정 요약 확인 후 "설정 완료" 클릭
-5. `data/.setup_complete` 파일 생성 확인 → 이후 재접속 시 마법사 미표시
+5. `.env`에 `DOWNLOAD_DIR`이 저장됐는지 확인 → 이후 재접속 시 마법사 미표시
 
 ### 체크리스트
 - [ ] 마법사 팝업 표시 확인 (최초 접속 시)
-- [ ] 마법사 완료 후 `data/.setup_complete` 파일 생성 확인
+- [ ] 마법사 완료 후 `.env`에 `DOWNLOAD_DIR` 저장 확인
 - [ ] 재접속 시 마법사 미표시 확인
 - [ ] `http://localhost:8000/settings` → 새로고침 시에도 React 앱 유지 (SPA 라우팅)
 - [ ] `http://localhost:8000/api/stream/channels` → JSON API 응답
@@ -91,23 +91,25 @@ cd c:\Project\Rookery\backend
 
 > [!IMPORTANT]
 > `.exe` 빌드 전 반드시 **Step A**의 `npm run build`를 먼저 완료해야 한다.
-> `bin/` 폴더에 `ffmpeg.exe`를 배치하거나 `rookery.spec`의 `binaries` 항목 주석을 해제해야 FFmpeg가 번들에 포함된다.
+> FFmpeg는 실행 파일에 포함되지 않는다. 실행할 PC의 PATH나 `Rookery.exe` 옆 `bin\ffmpeg.exe`에 있어야 하고, 없으면 첫 실행에서 설치를 안내한다.
 
 ```powershell
-# PyInstaller 설치 (최초 1회)
-.venv\Scripts\pip install pyinstaller
+# PyInstaller와 트레이 아이콘용 라이브러리 설치 (최초 1회)
+# pystray와 Pillow는 requirements.txt에 없다. 빠뜨려도 빌드는 되지만 exe에 트레이 아이콘이 나오지 않는다.
+.venv\Scripts\pip install pyinstaller pystray Pillow
 
 # 빌드 (프로젝트 루트에서 실행)
 cd c:\Project\Rookery
-.venv\Scripts\pyinstaller rookery.spec
+backend\.venv\Scripts\pyinstaller rookery.spec --clean
 
-# 빌드 결과물: dist\ChzzkRecorder\ChzzkRecorder.exe
+# 빌드 결과물: dist\Rookery.exe
 ```
 
 **클린 환경 테스트** (중요):
-- `dist\ChzzkRecorder\` 폴더를 Python/Node가 없는 다른 경로로 복사
-- `ChzzkRecorder.exe` 더블클릭 → 브라우저 자동 열림 + **마법사 팝업** 표시 확인
+- `dist\Rookery.exe`만 `data\`와 `.env`가 없는 빈 폴더로 복사 (가능하면 Python/Node가 없는 PC)
+- `Rookery.exe` 더블클릭 → 브라우저 자동 열림 + **마법사 팝업** 표시 확인
 - 트레이 아이콘 우클릭 → 메뉴 동작 확인
+- 녹화 중에 트레이 메뉴의 **종료**를 눌러도 녹화 파일이 재생되고 이력에 남는지 확인
 
 ---
 
@@ -122,9 +124,8 @@ cd /path/to/Rookery
 
 ### 설치 스크립트 실행
 ```bash
-bash scripts/manage.sh install --native
-# .env 파일이 자동으로 .env.example에서 복사됨
-# → 직접 편집 불필요, 마법사에서 설정 가능
+bash scripts/manage.sh install
+# .env는 첫 접속에서 마법사를 마치면 만들어진다
 ```
 
 ### 프론트엔드 빌드 (Node.js가 없는 서버)
@@ -176,25 +177,25 @@ sudo journalctl -u rookery -f
 
 ### TwitCasting 아카이브 다운로드 테스트
 
-1. 사이드바 → Archive 페이지 이동
-2. TwitCasting 탭에서 채널 ID 입력 후 조회
-3. 과거 방송 목록 표시 확인
-4. 원하는 방송 선택 → 다운로드 시작 확인
+목록 조회는 화면이 없어 `http://localhost:8000/docs`에서 API로 확인한다.
+
+1. `GET /api/archive/twitcasting/{channel_id}` → 과거 방송 목록 확인
+2. 원하는 방송 주소를 VOD Downloader에 넣어 다운로드 시작 확인
 
 ### Twitter Spaces 수동 캡처 테스트
 
 > [!NOTE]
-> Twitter Spaces는 비공식 GraphQL API의 Rate Limit 문제로 **자동 감시 없이 수동 캡처** 방식을 사용한다.
-> Space가 라이브 중일 때 Discord 커맨드로 직접 캡처해야 한다.
+> 등록한 X Spaces 채널은 비공식 GraphQL API의 Rate Limit 때문에 **5분마다** 확인한다.
+> 기다리지 않고 바로 캡처하려면 Space가 라이브 중일 때 Discord 커맨드를 쓴다.
 
 **사전 준비:**
 - 트위터 계정 쿠키(`auth_token`, `ct0`) Netscape 포맷 파일 준비
-- 설정 페이지 → 인증 탭 → Twitter Spaces 섹션에 쿠키 파일 경로 입력
+- 설정 페이지 → 인증 탭 → X Spaces 섹션에 쿠키 파일 업로드
 - Discord 봇 설정 완료
 
 **테스트 절차:**
 
-1. Dashboard → 채널 추가에서 `Twitter Spaces` 선택, 대상 트위터 핸들(예: `KalserianT`) 입력
+1. Dashboard → 채널 추가에서 `X Spaces` 선택, 대상 트위터 핸들(예: `KalserianT`) 입력
 2. 대상 계정에서 Space가 라이브 중인 시점에 Discord에서 캡처 커맨드 실행:
    ```
    /capture-space username:KalserianT
@@ -205,14 +206,14 @@ sudo journalctl -u rookery -f
    ```
    /download-space url:<캡처된_m3u8_url>
    또는
-   Archive 페이지 → Twitter Spaces 탭에서 다운로드
+   사이드바 → X Spaces 화면에 주소를 넣어 다운로드
    ```
 6. `service.log`에서 429 오류 로그가 출력되지 않는지 확인
 
 **체크리스트:**
 - [ ] `/capture-space` 커맨드로 m3u8 URL 캡처 성공
 - [ ] 캡처 결과 Discord Embed 색상 정상 (성공: 녹색, 오프라인: 파란색)
-- [ ] `/download-space` 또는 Archive 페이지에서 다운로드 시작 확인
+- [ ] `/download-space` 또는 X Spaces 화면에서 다운로드 시작 확인
 - [ ] 쿠키 만료 시 Discord 알림 수신 확인 (`POST /api/settings/cookie-status/check`)
 
 ---

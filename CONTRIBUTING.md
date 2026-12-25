@@ -24,8 +24,11 @@ cd frontend && npx tsc --noEmit -p tsconfig.json
 cd frontend && npm run build
 ```
 
-**기준선은 `292 passed, 29 skipped`입니다.** 통과 수가 줄었다면 무언가 깨진 것이니
+**기준선은 `858 passed, 2 skipped`입니다.** 통과 수가 줄었다면 무언가 깨진 것이니
 그대로 올리지 마세요.
+
+테스트는 임시 폴더만 씁니다. 실제 `.env`, `data/`, `logs/`를 읽거나 쓰지 않으므로 평소 쓰는
+폴더에서 돌려도 됩니다. 새 테스트도 이 격리(`backend/tests/conftest.py`)를 벗어나지 않게 하세요.
 
 ## 규칙
 
@@ -117,8 +120,12 @@ python -m pytest -c backend/pytest.ini backend/tests --basetemp=/path/to/writabl
 `rookery.spec`이 PyInstaller 스펙입니다. 프론트엔드를 먼저 빌드해야 웹 UI가 exe에 포함됩니다.
 
 ```bash
+python -m pip install pyinstaller pystray Pillow
 pyinstaller rookery.spec --clean
 ```
+
+트레이 아이콘에 쓰는 `pystray`와 `Pillow`는 `requirements.txt`에 없습니다. 빠뜨려도 빌드는
+성공하지만 exe에 트레이 아이콘이 나오지 않습니다.
 
 ffmpeg는 라이선스 문제로 번들하지 않습니다. 실행 시 `backend/run.py`의 의존성 검사가
 자동으로 감지해 안내합니다.

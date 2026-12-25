@@ -6,13 +6,13 @@ Twitter(X) Spaces 기능은 세 가지로 구성됩니다:
 
 | 기능 | 방법 |
 |------|------|
-| **Space 감지** | Discord `/capture-space` 커맨드로 수동 캡처 |
-| **아카이브 다운로드** | Archive 탭 또는 Discord `/download-space` |
+| **Space 감지** | 등록한 채널을 5분마다 자동 확인, 바로 캡처할 때는 Discord `/capture-space` |
+| **아카이브 다운로드** | X Spaces 화면 또는 Discord `/download-space` |
 | **쿠키 만료 알림** | 쿠키 만료 감지 시 Discord 자동 알림 |
 
-> **왜 자동 감지가 아닌가?**
+> **왜 5분 간격인가?**
 > Twitter 비공식 API(UserTweets 타임라인)는 레이트 리밋이 매우 엄격합니다.
-> 자동 폴링 시 429 오류로 차단될 수 있어 수동 캡처 방식을 기본으로 사용합니다.
+> 자주 조회하면 429 오류로 차단될 수 있어 다른 플랫폼보다 드물게 확인합니다.
 
 ---
 
@@ -49,7 +49,7 @@ Twitter(X) Spaces 기능은 세 가지로 구성됩니다:
 ## 2단계: 쿠키 파일 업로드
 
 1. Rookery 웹 UI에서 **Settings** 페이지로 이동합니다.
-2. **인증** 탭 → **Twitter(X) Spaces** 섹션을 찾습니다.
+2. **인증** 탭 → **X Spaces** 섹션을 찾습니다.
 3. 쿠키 파일(`.txt`)을 업로드합니다.
 4. **저장** 버튼 클릭.
 
@@ -60,7 +60,7 @@ Twitter(X) Spaces 기능은 세 가지로 구성됩니다:
 ## 3단계: X Spaces 채널 등록
 
 1. **Dashboard** 페이지 → **채널 추가** 버튼 클릭.
-2. **플랫폼**: `Twitter(X) Spaces` 선택.
+2. **플랫폼**: `X Spaces` 선택.
 3. **채널 ID**: Twitter 핸들 입력 (예: `elonmusk`, `@` 없이 입력).
 4. 추가 완료.
 
@@ -93,10 +93,10 @@ Space가 라이브 중일 때 Discord에서 다음 커맨드를 실행합니다:
 
 ## 5단계: Space 다운로드
 
-### Archive 탭에서 다운로드
+### 웹 화면에서 다운로드
 
-1. 웹 UI → **Archive** 탭 → **X Spaces** 섹션.
-2. 캡처된 URL 목록에서 다운로드 버튼 클릭.
+1. 사이드바 → **X Spaces** 화면으로 이동합니다.
+2. Space 주소나 캡처된 master URL을 넣고 **다운로드 시작**을 누릅니다.
 
 ### Discord 커맨드로 다운로드
 

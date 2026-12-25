@@ -8,7 +8,7 @@
 
 ## 검증
 
-- [ ] `python -m pytest -c backend/pytest.ini backend/tests` — 기준선 `194 passed, 29 skipped` 유지
+- [ ] `python -m pytest -c backend/pytest.ini backend/tests` — [CONTRIBUTING.md](../CONTRIBUTING.md#검증)의 기준선 유지
 - [ ] `npx tsc --noEmit -p tsconfig.json` 통과
 - [ ] `npm run build` 통과
 
