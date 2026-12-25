@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Optional
 from app.core.config import get_settings
 from app.core.errors import describe_output
 from app.core.logger import logger
-from app.core.process import drain, stop_tree
+from app.core.process import CONSOLE_CLOSED, drain, stop_tree
 from app.engine.pipeline.meter import TransferMeter
 
 if TYPE_CHECKING:
@@ -107,7 +107,7 @@ class SpacesRecorder:
         status = self.get_status(task)
         code = exited.result()
         error: Optional[str] = None
-        if code != 0 and not task.spaces_stopping:
+        if code not in (0, CONSOLE_CLOSED) and not task.spaces_stopping:
             output = stderr_task.result() if stderr_task.done() else ""
             error = (
                 describe_output(output, marker="ERROR:")

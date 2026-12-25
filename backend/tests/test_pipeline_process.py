@@ -40,6 +40,9 @@ if mode in ("ended", "disk_full"):
     sys.exit(0 if mode == "ended" else "Error writing trailer: No space left on device")
 if mode == "stalled":
     out.write(b"x" * 1000)
+if mode == "console_closed":
+    out.write(b"x" * 1000)
+    os._exit(0xC000013A - 2**32)
 
 while mode == "hung" or not quit_requested.is_set():
     if mode != "stalled":
@@ -167,6 +170,16 @@ class TestEndByItself:
         assert pipeline.state == RecordingState.ERROR
         assert "No space left on device" in pipeline.failure
         assert path.exists()
+
+    @pytest.mark.skipif(sys.platform != "win32", reason="Windows 콘솔에만 있는 종료 코드다.")
+    async def test_closing_the_window_is_not_a_failure(self, make_pipeline):
+        """창을 닫으면 ffmpeg도 신호를 받아, 앱이 종료를 시작하기 전에 끝난다."""
+        pipeline = make_pipeline("console_closed")
+        await _start(pipeline)
+        await asyncio.wait_for(pipeline.wait_finished(), timeout=10)
+
+        assert pipeline.state == RecordingState.COMPLETED
+        assert pipeline.failure is None
 
     async def test_empty_file_is_not_left_behind(self, make_pipeline):
         pipeline = make_pipeline("denied")

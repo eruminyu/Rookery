@@ -5,6 +5,7 @@ Lifespan 컨텍스트 매니저를 통해 Conductor 라이프사이클을 관리
 
 from __future__ import annotations
 
+import asyncio
 import sys
 from pathlib import Path
 
@@ -67,6 +68,11 @@ def get_recorder_service() -> RecorderService:
     if _recorder_service is None:
         raise RuntimeError("RecorderService가 초기화되지 않았습니다.")
     return _recorder_service
+
+
+def begin_shutdown() -> asyncio.Task[None] | None:
+    """종료 정리를 시작한다. 정리할 것이 없으면 None을 돌려준다."""
+    return _recorder_service.begin_shutdown() if _recorder_service is not None else None
 
 
 @asynccontextmanager
@@ -143,9 +149,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     logger.info(f"🛑 {settings.app_name} 종료 중...")
     if _updater_service:
         await _updater_service.stop()
-    # Conductor를 먼저 멈춰야 종료 중 발생한 '녹화 완료' 알림이 큐에 들어간다.
-    if conductor:
-        await conductor.stop()
+    # 녹화를 먼저 멈춰야 종료 중 발생한 '녹화 완료' 알림이 큐에 들어간다.
+    await _recorder_service.shutdown()
     # 알림 서비스를 봇보다 먼저 정리해 마지막 알림 전송을 시도한다.
     if _notification_service:
         await _notification_service.stop()

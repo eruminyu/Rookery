@@ -6,6 +6,7 @@ API 라우터에서 직접 엔진을 호출하지 않고 이 서비스를 통해
 
 from __future__ import annotations
 
+import asyncio
 from typing import Optional
 
 from app.core.logger import logger
@@ -33,6 +34,29 @@ class RecorderService:
         self._auth = auth or AuthManager()
         self._notifier = notifier
         self._vod_engine = VodEngine(auth=self._auth, notifier=notifier)
+        self._shutdown_task: Optional[asyncio.Task[None]] = None
+
+    # ── 종료 ─────────────────────────────────────────────
+
+    def begin_shutdown(self) -> asyncio.Task[None]:
+        """종료 정리를 시작하고 그 작업을 돌려준다. 여러 번 불러도 한 번만 정리한다."""
+        if self._shutdown_task is None:
+            self._conductor.close_event_streams()
+            self._shutdown_task = asyncio.create_task(self._shut_down())
+        return self._shutdown_task
+
+    async def shutdown(self) -> None:
+        """녹화를 마무리하고 진행 중인 다운로드를 모두 멈춘다."""
+        await self.begin_shutdown()
+
+    async def _shut_down(self) -> None:
+        results = await asyncio.gather(
+            self._conductor.close(), self._vod_engine.shutdown(), return_exceptions=True
+        )
+        for error in results:
+            # 하나가 실패해도 알림 보관과 저장소 정리는 이어져야 한다.
+            if isinstance(error, Exception):
+                logger.error(f"종료 정리 중 오류: {error}")
 
     # ── 채널 관리 ────────────────────────────────────────
 

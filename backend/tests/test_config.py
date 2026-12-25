@@ -3,10 +3,11 @@ test_config.py
 설정 로드/저장, 기본값 검증, .env 파싱 테스트
 """
 
+import sys
 from pathlib import Path
 from unittest.mock import patch
 import pytest
-from app.core.config import Settings, get_settings
+from app.core.config import Settings, get_settings, resolve_env_path, resolve_log_dir
 
 
 class TestSettings:
@@ -122,6 +123,16 @@ class TestSettings:
 
         with pytest.raises(FileNotFoundError, match="FFmpeg를 찾을 수 없습니다"):
             settings.resolve_ffmpeg_path()
+
+
+class TestExeLocations:
+    def test_files_stay_next_to_the_exe(self, monkeypatch, tmp_path):
+        """exe는 임시 폴더에 풀려 실행된다. 그곳에 쓰면 사용자가 찾을 수 없다."""
+        monkeypatch.setattr(sys, "frozen", True, raising=False)
+        monkeypatch.setattr(sys, "executable", str(tmp_path / "Rookery.exe"))
+
+        assert resolve_env_path() == tmp_path / ".env"
+        assert resolve_log_dir() == tmp_path / "logs"
 
 
 class TestGetSettings:

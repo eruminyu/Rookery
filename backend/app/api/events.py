@@ -36,6 +36,9 @@ async def sse_events(request: Request):
                 
                 try:
                     message = await asyncio.wait_for(queue.get(), timeout=2.0)
+                    if message is None:
+                        # 앱이 종료되는 중이다. 여기서 끝내지 않으면 서버가 이 연결을 기다린다.
+                        break
                     yield message
                 except asyncio.TimeoutError:
                     # 빈번한 타임아웃 시 keep-alive (ping) 전송으로 TCP 커넥션 유지

@@ -28,6 +28,11 @@ SPAWN_OPTIONS: dict[str, Any] = (
     else {"start_new_session": True}
 )
 
+#: 콘솔 창 닫기나 로그오프로 끝난 프로그램의 종료 코드 (Windows의 STATUS_CONTROL_C_EXIT).
+#: 이 신호는 별도 그룹에도 전달되어 녹화기가 앱보다 먼저 끝난다. 사용자가 앱을 끈 것이므로
+#: 녹화가 끊긴 것으로 다루지 않는다.
+CONSOLE_CLOSED = 0xC000013A
+
 
 async def drain(stream: Optional[asyncio.StreamReader], keep: int = 4000) -> str:
     """파이프를 끝까지 비우고 마지막 keep 바이트만 돌려준다.

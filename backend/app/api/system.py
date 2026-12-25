@@ -7,6 +7,8 @@ from datetime import datetime
 from pathlib import Path
 from fastapi import APIRouter, HTTPException
 
+from app.core.config import resolve_log_dir
+
 router = APIRouter(prefix="/api/system", tags=["System"])
 
 def _detect_environment() -> str:
@@ -45,8 +47,7 @@ async def check_update_now():
 
 def _get_log_dir() -> Path:
     """로그 저장 디렉토리의 절대 경로를 반환한다."""
-    project_root = Path(__file__).resolve().parents[3]
-    return (project_root / "logs").resolve()
+    return resolve_log_dir().resolve()
 
 
 @router.get("/logs", response_model=list[dict])

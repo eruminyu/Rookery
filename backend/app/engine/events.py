@@ -23,6 +23,7 @@ class EventBus:
 
     def __init__(self) -> None:
         self._queues: list[asyncio.Queue] = []
+        self._closed = False
 
     @property
     def subscriber_count(self) -> int:
@@ -32,11 +33,26 @@ class EventBus:
         """구독자 큐를 등록한다."""
         if queue not in self._queues:
             self._queues.append(queue)
+        if self._closed:
+            self._end(queue)
 
     def unsubscribe(self, queue: asyncio.Queue) -> None:
         """구독자 큐를 해제한다."""
         if queue in self._queues:
             self._queues.remove(queue)
+
+    def close(self) -> None:
+        """앱이 끝날 때 모든 구독을 끝낸다. 구독자는 큐에서 None을 받으면 연결을 닫는다."""
+        self._closed = True
+        for queue in self._queues:
+            self._end(queue)
+
+    @staticmethod
+    def _end(queue: asyncio.Queue) -> None:
+        # 밀린 구독자도 반드시 받아야 하므로, 자리가 없으면 가장 오래된 이벤트를 버린다.
+        if queue.full():
+            queue.get_nowait()
+        queue.put_nowait(None)
 
     def publish(self, event_type: str, data: Optional[dict | list] = None) -> None:
         """모든 구독자에게 이벤트를 전달한다. 블록되지 않는다."""

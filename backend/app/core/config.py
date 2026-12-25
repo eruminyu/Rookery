@@ -73,6 +73,17 @@ def resolve_data_dir() -> Path:
     return data_dir
 
 
+def resolve_log_dir() -> Path:
+    """로그 파일을 둘 디렉터리를 반환한다.
+
+    exe는 임시 폴더에 풀려 실행되므로 코드 위치를 기준으로 잡으면 %TEMP%에 쌓인다.
+    앱이 켜지지 않을 때도 찾을 수 있도록 data/처럼 exe 옆에 둔다.
+    """
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).parent / "logs"
+    return Path(__file__).resolve().parents[3] / "logs"
+
+
 class Settings(BaseSettings):
     """애플리케이션 전역 설정."""
 

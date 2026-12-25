@@ -163,22 +163,21 @@ def setup_logger(
         from logging.handlers import TimedRotatingFileHandler
 
         log_path = Path(log_dir)
-        if not log_path.is_absolute():
-            # 상대 경로인 경우 프로젝트 루트 기준으로 해석
-            # backend/app/core/logger.py 기준 상위 3단계가 프로젝트 루트
-            project_root = Path(__file__).resolve().parents[3]
-            log_path = project_root / log_path
+        try:
+            log_path.mkdir(parents=True, exist_ok=True)
 
-        log_path.mkdir(parents=True, exist_ok=True)
-
-        # service.log 로 통일하고 TimedRotatingFileHandler 적용 (매일 자정 롤링, 7일간 보존)
-        file_handler = TimedRotatingFileHandler(
-            log_path / "service.log",
-            when="midnight",
-            interval=1,
-            backupCount=7,
-            encoding="utf-8",
-        )
+            # service.log 로 통일하고 TimedRotatingFileHandler 적용 (매일 자정 롤링, 7일간 보존)
+            file_handler = TimedRotatingFileHandler(
+                log_path / "service.log",
+                when="midnight",
+                interval=1,
+                backupCount=7,
+                encoding="utf-8",
+            )
+        except OSError as e:
+            # 로그를 남기지 못한다고 녹화까지 못 하게 하지는 않는다.
+            logger.warning(f"로그 파일을 열 수 없어 콘솔에만 기록합니다: {e}")
+            return logger
         file_handler.setFormatter(fmt)
         logger.addHandler(file_handler)
 
@@ -215,13 +214,13 @@ def _attach_uvicorn_logging(target: logging.Logger) -> None:
 
 # ── 기본 로거 인스턴스 ──────────────────────────────────
 def _get_default_logger():
-    from app.core.config import get_settings
+    from app.core.config import get_settings, resolve_log_dir
     try:
         settings = get_settings()
         level = logging.DEBUG if settings.debug else logging.INFO
     except Exception:
         level = logging.INFO
-    _logger = setup_logger(level=level, log_dir="logs")
+    _logger = setup_logger(level=level, log_dir=str(resolve_log_dir()))
     sys.stderr = _StderrToLogger(_logger)  # type: ignore[assignment]
     _attach_uvicorn_logging(_logger)
     return _logger

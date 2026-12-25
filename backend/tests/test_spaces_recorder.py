@@ -30,6 +30,8 @@ if mode == "ended":
     sys.exit(0)
 if mode == "broken":
     sys.exit("ERROR: Unable to download fragment")
+if mode == "console_closed":
+    os._exit(0xC000013A - 2**32)
 while True:
     part.write(b"x" * 1000)
     time.sleep(0.02)
@@ -131,6 +133,15 @@ class TestSpacesRecording:
         assert (tmp_path / "space1.m4a").stat().st_size == 1000
         assert conductor.get_live_history()[0]["file_size_bytes"] == 1000
         assert _titles(conductor)[-1] == "⏹ 녹화 완료"
+
+    @pytest.mark.skipif(sys.platform != "win32", reason="Windows 콘솔에만 있는 종료 코드다.")
+    async def test_closing_the_window_is_not_a_failure(self, conductor):
+        conductor.engine.mode = "console_closed"
+        await conductor._start_recording(KEY)
+        await _finish(conductor)
+
+        assert _titles(conductor)[-1] == "⏹ 녹화 완료"
+        assert conductor._channels[KEY].last_error is None
 
     async def test_broken_recording_is_kept_and_started_again(self, conductor, tmp_path):
         conductor.engine.mode = "broken"

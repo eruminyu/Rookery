@@ -370,6 +370,12 @@ class Conductor:
 
         logger.info("Conductor 종료 완료.")
 
+    async def close(self) -> None:
+        """앱을 끝낼 때 부른다. 감시를 멈추고 엔진이 따로 돌리던 작업까지 끝낸다."""
+        await self.stop()
+        if self._x_spaces_engine is not None:
+            await self._x_spaces_engine.close()
+
     async def _stop_many(self, composite_keys: list[str]) -> None:
         """여러 채널의 녹화를 동시에 중지한다. 하나가 실패해도 나머지는 끝까지 중지한다."""
         results = await asyncio.gather(
@@ -567,6 +573,10 @@ class Conductor:
 
     def remove_event_queue(self, queue: asyncio.Queue) -> None:
         self._events.unsubscribe(queue)
+
+    def close_event_streams(self) -> None:
+        """대시보드의 이벤트 연결을 모두 끝낸다."""
+        self._events.close()
 
     def broadcast_event(self, event_type: str, data: Optional[dict | list] = None) -> None:
         self._events.publish(event_type, data)

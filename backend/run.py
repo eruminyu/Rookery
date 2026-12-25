@@ -290,6 +290,12 @@ def _run_tray(url: str, stop_event: threading.Event) -> None:
 
         def on_quit(icon, item):
             stop_event.set()
+
+        def stop_with_app(icon):
+            # Ctrl+C처럼 메뉴 밖에서 종료해도 트레이가 함께 끝나야 한다. 아이콘은 실행된
+            # 뒤에만 멈출 수 있어, 실행 직후에 불리는 이 함수에서 기다린다.
+            icon.visible = True
+            stop_event.wait()
             icon.stop()
 
         icon = pystray.Icon(
@@ -302,7 +308,7 @@ def _run_tray(url: str, stop_event: threading.Event) -> None:
                 pystray.MenuItem("종료", on_quit),
             ),
         )
-        icon.run()
+        icon.run(setup=stop_with_app)
     except ImportError:
         # pystray 없으면 트레이 없이 동작 (stop_event 대기)
         stop_event.wait()
@@ -310,33 +316,75 @@ def _run_tray(url: str, stop_event: threading.Event) -> None:
 
 # ── 서버 실행 ────────────────────────────────────────────────
 
-def _run_server(settings, stop_event: threading.Event) -> None:
-    """uvicorn 서버를 실행한다. (별도 스레드에서 호출)"""
-    import uvicorn
-    from app.main import app
+#: 종료를 누른 뒤 녹화 마무리를 기다리는 최대 시간(초).
+_SHUTDOWN_TIMEOUT = 60
 
-    if sys.platform == "win32":
-        asyncio.set_event_loop_policy(asyncio.WindowsProactorEventLoopPolicy())
 
-    config = uvicorn.Config(
-        app,
-        host=settings.host,
-        port=settings.port,
-        reload=False,
-        loop="asyncio",
-        log_level="info",
-        # None이어야 uvicorn이 자기 stderr 핸들러를 달지 않는다.
-        # 그래야 app.core.logger가 잡아둔 라우팅이 유지된다.
-        log_config=None,
-    )
-    server = uvicorn.Server(config)
+def _run_server(stop_event: threading.Event, finished: threading.Event) -> None:
+    """서버를 실행하고, 정리까지 마치면 finished를 켠다. (별도 스레드에서 호출)"""
+    try:
+        from app.server import create_server
 
-    def _watch_stop():
-        stop_event.wait()
+        if sys.platform == "win32":
+            asyncio.set_event_loop_policy(asyncio.WindowsProactorEventLoopPolicy())
+
+        server = create_server()
+
+        def _watch_stop():
+            stop_event.wait()
+            server.should_exit = True
+
+        threading.Thread(target=_watch_stop, daemon=True).start()
+        server.run()
+    finally:
+        finished.set()
+
+
+def _run_desktop() -> None:
+    """서버를 뒤에서 돌리고 트레이 아이콘을 띄운다. 종료하면 녹화를 마무리하고 돌아온다."""
+    from app.core.config import get_settings
+    from app.server import watch_console
+
+    url = f"http://localhost:{get_settings().port}"
+    stop_event = threading.Event()
+    finished = threading.Event()
+    watch_console(stop_event.set, finished, handle_ctrl_c=True)
+
+    # 서버를 별도 스레드에서 실행
+    server_thread = threading.Thread(target=_run_server, args=(stop_event, finished), daemon=True)
+    server_thread.start()
+
+    # 서버 기동 대기 후 브라우저 자동 오픈
+    time.sleep(1.5)
+    webbrowser.open(url)
+
+    # 트레이 아이콘 실행 (메인 스레드 블로킹)
+    _run_tray(url, stop_event)
+
+    # 서버 스레드는 데몬이라 기다리지 않으면 녹화를 마무리하는 도중에 앱이 끝난다.
+    print("  녹화를 마무리하고 있습니다. 잠시만 기다려 주세요...")
+    server_thread.join(timeout=_SHUTDOWN_TIMEOUT)
+
+
+def _run_cli() -> None:
+    """서버를 메인 스레드에서 실행한다. Ctrl+C와 SIGTERM은 uvicorn이 받아 처리한다."""
+    from app.server import create_server, watch_console
+
+    server = create_server()
+    finished = threading.Event()
+
+    def _stop_server():
         server.should_exit = True
 
-    threading.Thread(target=_watch_stop, daemon=True).start()
-    server.run()
+    watch_console(_stop_server, finished)
+    try:
+        server.run()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        finished.set()
+    if not server.started:
+        sys.exit(3)  # uvicorn.run이 시작에 실패했을 때와 같은 코드
 
 
 # ── 진입점 ───────────────────────────────────────────────────
@@ -352,36 +400,6 @@ if __name__ == "__main__":
         # 의존성 검사 (없으면 안내 후 종료)
         if not _run_dependency_check():
             sys.exit(1)
-
-    from app.core.config import get_settings
-    settings = get_settings()
-    url = f"http://localhost:{settings.port}"
-    stop_event = threading.Event()
-
-    if desktop_mode:
-        # 서버를 별도 스레드에서 실행
-        server_thread = threading.Thread(
-            target=_run_server, args=(settings, stop_event), daemon=True
-        )
-        server_thread.start()
-
-        # 서버 기동 대기 후 브라우저 자동 오픈
-        time.sleep(1.5)
-        webbrowser.open(url)
-
-        # 트레이 아이콘 실행 (메인 스레드 블로킹)
-        _run_tray(url, stop_event)
+        _run_desktop()
     else:
-        # CLI 모드: 단순 uvicorn 실행
-        import uvicorn
-        from app.main import app
-        uvicorn.run(
-            app,
-            host=settings.host,
-            port=settings.port,
-            reload=False,
-            loop="asyncio",
-            log_level="info",
-            # 위 _run_server와 같은 이유로 None.
-            log_config=None,
-        )
+        _run_cli()

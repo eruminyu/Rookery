@@ -13,7 +13,7 @@ from typing import Optional
 from app.core.config import get_settings
 from app.core.errors import describe_output
 from app.core.logger import logger
-from app.core.process import SPAWN_OPTIONS, drain, kill_tree, run_captured
+from app.core.process import CONSOLE_CLOSED, SPAWN_OPTIONS, drain, kill_tree, run_captured
 from app.core.utils import ffmpeg_supports_extension_picky, reserve_path
 
 from app.engine.pipeline.meter import TransferMeter
@@ -526,7 +526,7 @@ class YtdlpLivePipeline:
         return_code = await proc.wait()
         await asyncio.wait({stderr_task}, timeout=2.0)
 
-        if self._state == RecordingState.STOPPING:
+        if self._state == RecordingState.STOPPING or return_code == CONSOLE_CLOSED:
             final = RecordingState.COMPLETED
         elif return_code != 0 or self._stalled:
             err_text = stderr_task.result() if stderr_task.done() else ""
