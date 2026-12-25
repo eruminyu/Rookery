@@ -114,6 +114,8 @@ class Settings(BaseSettings):
     # ── 서버 ─────────────────────────────────────────────
     host: str = "0.0.0.0"
     port: int = 8000
+    # 다른 주소의 웹페이지에서 이 앱을 조작할 수 있게 할 때 적는 주소 (쉼표 구분).
+    allowed_origins: str = ""
 
     # ── Discord Bot ──────────────────────────────────────
     discord_bot_token: Optional[str] = None

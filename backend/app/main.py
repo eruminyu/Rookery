@@ -15,13 +15,13 @@ from contextlib import asynccontextmanager
 from typing import AsyncGenerator
 
 from fastapi import FastAPI, Request
-from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.core.config import get_settings, resolve_data_dir
 from app.core.http import close_http_client
 from app.core.logger import logger
+from app.core.origin_guard import install_origin_guard
 from app.engine.auth import AuthManager
 from app.engine.conductor import Conductor
 from app.services.recorder import RecorderService
@@ -204,14 +204,7 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# CORS 설정 (개발 환경 프록시 연동용 — 프로덕션에서는 동일 오리진이므로 실질적 영향 없음)
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+install_origin_guard(app, get_settings().allowed_origins)
 
 # ── 라우터 등록 ──────────────────────────────────────────
 app.include_router(stream_router)
