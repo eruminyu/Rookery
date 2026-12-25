@@ -24,7 +24,7 @@ cd frontend && npx tsc --noEmit -p tsconfig.json
 cd frontend && npm run build
 ```
 
-**기준선은 `858 passed, 2 skipped`입니다.** 통과 수가 줄었다면 무언가 깨진 것이니
+**기준선은 `882 passed, 2 skipped`입니다.** 통과 수가 줄었다면 무언가 깨진 것이니
 그대로 올리지 마세요.
 
 테스트는 임시 폴더만 씁니다. 실제 `.env`, `data/`, `logs/`를 읽거나 쓰지 않으므로 평소 쓰는

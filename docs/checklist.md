@@ -1,5 +1,22 @@
 # 작업 체크리스트
 
+## v2.0.14 스마트 앱 컨트롤용 zip 추가·전체 점검 수정 및 릴리즈 준비 (2026-12-26)
+
+- [x] 파이썬 재단이 서명한 파이썬으로 같은 앱을 실행하는 zip 추가 (`scripts/build_zip.py`, `backend/app/core/runtime.py`, 이슈 #1)
+- [x] 스마트 앱 컨트롤을 켠 윈도우 11(25H2) 가상 머신 두 대에서 zip 실행 확인. v2.0.13 exe는 한 대에서는 신고된 것과 같은 창으로 차단됐고, 다른 한 대에서는 실행됨
+- [x] 배포본에 든 오픈소스의 라이선스 목록 생성(`scripts/third_party_licenses.py`)과 GPL인 `mutagen` 제외
+- [x] 전체 점검에서 찾은 문제 수정 (내용은 `docs/CHANGELOG.md`의 2.0.14)
+- [x] 백엔드 전체 테스트 통과 (`882 passed, 2 skipped`, Windows와 Ubuntu 24.04) 및 프런트엔드 TypeScript 검사·프로덕션 빌드 통과
+- [x] 백엔드·npm 패키지·lockfile·CHANGELOG·README 버전을 `2.0.14`로 통일, 테스트 기준선을 `882 passed`로 갱신
+- [x] exe와 zip 빌드 통과. 빈 폴더 신규 설치, FFmpeg 자동 설치, 치지직·YouTube 라이브 녹화, VOD 다운로드, v2.0.13 데이터 이어 쓰기(Windows exe, Ubuntu 서비스) 확인
+
+빌드 산출물
+
+| 파일 | 크기 | SHA-256 |
+|---|---|---|
+| `dist/Rookery-v2.0.14-windows-x64.exe` | 35,710,092 bytes | `78D9FDEE4A9AB3267E000A5F3AEC7F92A2A5EC7B1BC754E0A04B793016C68A76` |
+| `dist/Rookery-v2.0.14-windows-x64.zip` | 35,187,171 bytes | `BA6619F41D5DECAF331D3F82D47E15CF5A185247C4354B58746E0E68B33FEC59` |
+
 ## v2.0.13 유튜브 연령 제한·멤버십 대응 인증(브라우저 로그인·cURL/쿠키 붙여넣기·파일 업로드) 추가 및 릴리즈 준비 (2026-11-01)
 
 - [x] TDD 테스트(`backend/tests/test_youtube_cookies.py`) 먼저 작성 (cURL bash/cmd 변환, Cookie 헤더 변환, Netscape 통과, 필수 세션 쿠키 검증, 임시 사본 대여, 엔드포인트 테스트)

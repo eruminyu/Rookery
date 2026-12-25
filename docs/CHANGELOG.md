@@ -8,6 +8,10 @@
 
 ## [Unreleased]
 
+---
+
+## [2.0.14] - 2026-12-26
+
 ### Added
 - **스마트 앱 컨트롤이 켜진 윈도우 11용 zip** — 서명이 없는 exe는 스마트 앱 컨트롤이 차단할 수
   있다. 파이썬 재단이 서명한 파이썬으로 같은 앱을 실행하는 zip을 exe와 함께 배포한다. 설정과
@@ -532,7 +536,8 @@ VOD
 
 ---
 
-[Unreleased]: https://github.com/eruminyu/Rookery/compare/v2.0.13...HEAD
+[Unreleased]: https://github.com/eruminyu/Rookery/compare/v2.0.14...HEAD
+[2.0.14]: https://github.com/eruminyu/Rookery/compare/v2.0.13...v2.0.14
 [2.0.13]: https://github.com/eruminyu/Rookery/compare/v2.0.12...v2.0.13
 [2.0.12]: https://github.com/eruminyu/Rookery/compare/v2.0.11...v2.0.12
 [2.0.11]: https://github.com/eruminyu/Rookery/compare/v2.0.10...v2.0.11
