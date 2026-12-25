@@ -19,7 +19,6 @@ from app.core.config import get_settings
 from app.core.utils import (
     extract_twitcasting_id,
     extract_x_id,
-    extract_youtube_id,
     update_env_file as _update_env_file,
 )
 from app.engine.base import Platform
@@ -77,14 +76,18 @@ async def add_platform_channel(req: AddPlatformChannelRequest):
                 status_code=400,
                 detail="TwitCasting 채널을 추가하려면 먼저 설정에서 Client ID와 Client Secret을 입력해주세요.",
             )
-    # URL로 입력해도 ID만 추출
+    # URL로 입력해도 ID만 추출 (YouTube 공유/라이브 URL이면 페이지에서 채널을 역조회)
     channel_id = req.channel_id
-    if platform == Platform.TWITCASTING:
-        channel_id = extract_twitcasting_id(channel_id)
-    elif platform == Platform.X_SPACES:
-        channel_id = extract_x_id(channel_id)
-    elif platform == Platform.YOUTUBE:
-        channel_id = extract_youtube_id(channel_id)
+    try:
+        if platform == Platform.TWITCASTING:
+            channel_id = extract_twitcasting_id(channel_id)
+        elif platform == Platform.X_SPACES:
+            channel_id = extract_x_id(channel_id)
+        elif platform == Platform.YOUTUBE:
+            from app.engine.youtube import resolve_youtube_channel_id
+            channel_id = await resolve_youtube_channel_id(channel_id)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
     service = get_recorder_service()
     return service.add_platform_channel(

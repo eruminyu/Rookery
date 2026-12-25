@@ -949,7 +949,8 @@ class Conductor:
             quality = settings.recording_quality or "best"
             engine = self._get_engine(task.platform)
             live_url = engine.get_stream_url(task.channel_id)
-            cookie_str = self._auth.get_ytdlp_cookies()
+            # 치지직 쿠키는 .naver.com 도메인 전용이므로 다른 플랫폼 녹화에 섞이지 않게 격리한다.
+            cookie_str = self._auth.get_ytdlp_cookies() if task.platform == Platform.CHZZK else None
 
             # 최초 감지 시 CDN이 스트림 URL을 준비하는 시간을 확보
             if not is_retry:

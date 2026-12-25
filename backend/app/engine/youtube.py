@@ -12,7 +12,67 @@ import httpx
 from app.core.logger import logger
 from app.core.config import get_settings
 from app.core.http import get_http_client
+from app.core.utils import extract_youtube_id
 from app.engine.base import LiveStatus
+from app.engine.youtube_cookies import is_youtube_url
+
+
+_CHANNEL_NOT_FOUND = (
+    "유튜브 영상/라이브 URL에서 채널을 찾지 못했습니다. "
+    "채널 URL(@핸들 또는 /channel/UC...)이나 핸들을 직접 입력해 주세요."
+)
+_REDIRECT_CODES = (301, 302, 303, 307, 308)
+_MAX_REDIRECTS = 5
+
+
+async def _get_youtube_page(url: str, headers: dict[str, str]) -> httpx.Response:
+    """유튜브 호스트 안에서만 리다이렉트를 따라가며 페이지를 받는다.
+
+    자동 리다이렉트에 맡기면 유튜브 주소로 시작해도 내부망 같은 다른 호스트까지
+    서버가 대신 접속하게 되므로 단계마다 목적지를 확인한다.
+    """
+    for _ in range(_MAX_REDIRECTS + 1):
+        resp = await get_http_client().get(url, headers=headers, follow_redirects=False)
+        if resp.status_code not in _REDIRECT_CODES:
+            return resp
+        url = str(httpx.URL(url).join(resp.headers.get("location", "")))
+        if not is_youtube_url(url):
+            raise ValueError(_CHANNEL_NOT_FOUND)
+    raise ValueError(_CHANNEL_NOT_FOUND)
+
+
+async def resolve_youtube_channel_id(value: str) -> str:
+    """YouTube 입력값에서 채널 식별자(@핸들 또는 UC... ID)를 추출한다.
+
+    라이브/영상 공유 URL(youtube.com/live/..., watch?v=..., youtu.be/...)을
+    그대로 넣어도 @https://... 로 오등록되지 않도록 페이지 HTML에서 채널을 역조회한다.
+    """
+    raw = value.strip()
+    lower = raw.lower()
+    if is_youtube_url(raw) and "youtube.com/channel/" not in lower and "youtube.com/@" not in lower:
+        target_url = raw if lower.startswith(("http://", "https://")) else f"https://{raw}"
+        headers = {"Accept-Language": "ko-KR,ko;q=0.9,en-US;q=0.8"}
+        try:
+            resp = await _get_youtube_page(target_url, headers)
+        except (httpx.RequestError, httpx.InvalidURL) as e:
+            raise ValueError(_CHANNEL_NOT_FOUND) from e
+
+        if resp.status_code == 200:
+            html = resp.text
+            owner_match = re.search(r'"ownerProfileUrl":"(https?://[^"]+)"', html)
+            if owner_match:
+                profile_url = owner_match.group(1).replace("\\/", "/")
+                try:
+                    return extract_youtube_id(profile_url)
+                except ValueError:
+                    pass
+            channel_match = re.search(r'"channelId":"(UC[A-Za-z0-9_-]{22})"', html)
+            if channel_match:
+                return channel_match.group(1)
+
+        raise ValueError(_CHANNEL_NOT_FOUND)
+
+    return extract_youtube_id(raw)
 
 
 class YoutubeLiveEngine:
@@ -119,8 +179,9 @@ class YoutubeLiveEngine:
         import json as _json
         
         ytdlp_path = get_settings().resolve_ytdlp_path()
+        # yt-dlp 기본 활성 런타임이 deno뿐이므로 node만 있는 환경에서도 JS 챌린지를 풀 수 있게 추가한다.
         # --simulate -j 옵션으로 스트림 다운로드 없이 JSON 메타데이터만 조회
-        cmd = [ytdlp_path, url, "--simulate", "-j", "--no-warnings"]
+        cmd = [ytdlp_path, url, "--simulate", "-j", "--no-warnings", "--js-runtimes", "node"]
         
         try:
             proc = await asyncio.create_subprocess_exec(

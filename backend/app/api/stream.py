@@ -22,9 +22,9 @@ def _to_composite_key(raw: str) -> str:
     - ':' 없는 레거시 순수 ID면 chzzk composite_key로 감싼다
     - chzzk URL 형식도 extract_channel_id로 ID만 추출 후 chzzk 키로 변환
     """
-    # 알려진 플랫폼 접두사가 있으면 composite_key로 간주
-    for prefix in ("chzzk:", "twitcasting:", "x_spaces:"):
-        if raw.startswith(prefix):
+    # 새 플랫폼이 추가돼도 접두사 누락으로 chzzk 키가 덧붙지 않도록 Platform enum 전체를 검사한다.
+    for platform in Platform:
+        if raw.startswith(f"{platform.value}:"):
             return raw
     # 레거시: 순수 chzzk ID 또는 chzzk URL
     channel_id = extract_channel_id(raw)

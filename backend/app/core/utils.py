@@ -84,24 +84,51 @@ def extract_youtube_id(value: str) -> str:
         - UC-9-kyTE8y5JhEl5xWd-R4A
     """
     value = value.strip().rstrip("/")
-    
+    if not value:
+        raise ValueError("유튜브 채널 URL, @핸들 또는 UC... 채널 ID를 입력해 주세요.")
+
+    lower = value.lower()
+
     # 1) channel/UC... 형식 주소 파싱
-    if "youtube.com/channel/" in value:
-        path = value.split("youtube.com/channel/", 1)[1]
-        value = path.split("/")[0].split("?")[0]
+    if "youtube.com/channel/" in lower:
+        idx = lower.find("youtube.com/channel/") + len("youtube.com/channel/")
+        extracted = value[idx:].split("/")[0].split("?")[0]
+        if not extracted or any(c.isspace() for c in extracted):
+            raise ValueError("올바른 유튜브 채널 URL(/channel/UC...)이 아닙니다.")
+        return extracted
+
     # 2) youtube.com/@username 형식 주소 파싱
-    elif "youtube.com/@" in value:
-        path = value.split("youtube.com/@", 1)[1]
-        value = "@" + path.split("/")[0].split("?")[0]
+    if "youtube.com/@" in lower:
+        idx = lower.find("youtube.com/@") + len("youtube.com/@")
+        handle_body = value[idx:].split("/")[0].split("?")[0]
+        if not handle_body or any(c.isspace() for c in handle_body):
+            raise ValueError("올바른 유튜브 핸들 URL(@username)이 아닙니다.")
+        return "@" + handle_body
+
+    # /live/, /watch?v=, youtu.be/ 같은 비채널 URL을 @https://... 로 감싸 오등록하지 않도록 막는다.
+    if "://" in value or "youtube.com/" in lower or "youtu.be/" in lower:
+        raise ValueError(
+            "채널 URL이 아닌 유튜브 주소입니다. "
+            "채널 URL(@핸들 또는 /channel/UC...)이나 핸들을 입력해 주세요."
+        )
+
+    # 채널 표시명에는 공백이 섞이므로 핸들로 오인해 등록하지 않는다.
+    if any(c.isspace() for c in value):
+        raise ValueError(
+            "유튜브 채널 표시명이 아닌 @핸들, /channel/UC... ID 또는 채널 URL을 입력해 주세요."
+        )
+
     # 3) @username 핸들이나 UC... 채널 ID가 직접 들어온 경우
-    elif value.startswith("@"):
-        pass
-    elif value.startswith("UC") and len(value) == 24:
-        pass
+    if value.startswith("@"):
+        if len(value) == 1:
+            raise ValueError("올바른 유튜브 @핸들을 입력해 주세요.")
+        return value
+    if value.startswith("UC") and len(value) == 24:
+        return value
     # @가 없는데 일반 핸들 이름으로 추정되는 경우 자동으로 @ 붙여주기
-    elif not value.startswith("UC"):
-        value = "@" + value
-        
+    if not value.startswith("UC"):
+        return "@" + value
+
     return value
 
 

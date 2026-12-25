@@ -390,3 +390,70 @@ class TestTwitcastingRecordingCookie:
 
         assert task.last_error is None
         assert seen == [(None, None)]
+
+
+class TestPlatformRecordingCookieIsolation:
+    """치지직 쿠키는 치지직 녹화에만, 유튜브 쿠키 사본은 유튜브 녹화에만 전달된다."""
+
+    YT_COOKIES = (
+        "# Netscape HTTP Cookie File\n"
+        ".youtube.com\tTRUE\t/\tTRUE\t1790000000\tLOGIN_INFO\tyt-session\n"
+    )
+
+    @pytest.mark.asyncio
+    async def test_cookie_str_isolated_to_chzzk_and_youtube_borrows_youtube_cookie(
+        self, tmp_path, monkeypatch
+    ):
+        from pathlib import Path
+        from unittest.mock import AsyncMock
+        from app.core.config import get_settings
+        from app.engine.auth import AuthManager
+
+        yt_cookie = tmp_path / "youtube_cookies.txt"
+        yt_cookie.write_text(self.YT_COOKIES, encoding="utf-8")
+        get_settings().youtube_cookie_file = str(yt_cookie)
+
+        auth = AuthManager()
+        auth.update_cookies("aut_val", "ses_val")
+
+        seen = []
+
+        class FakePipeline:
+            def __init__(self, channel_id):
+                self.channel_id = channel_id
+
+            async def start_recording(self, **kwargs):
+                lent = kwargs.get("fallback_cookie_file")
+                seen.append({
+                    "cookie_str": kwargs.get("cookie_str"),
+                    "fallback_cookie_file": lent,
+                    "fallback_content": Path(lent).read_text(encoding="utf-8") if lent else None,
+                })
+                return "live.ts"
+
+            def get_status(self):
+                return {"is_recording": True, "state": "recording"}
+
+        monkeypatch.setattr("app.engine.conductor.YtdlpLivePipeline", FakePipeline)
+
+        conductor = Conductor(auth=auth)
+        monkeypatch.setattr(conductor, "_start_chat_archiver", AsyncMock())
+
+        conductor.add_channel(channel_id="chzzk_1", platform=Platform.CHZZK)
+        conductor.add_channel(channel_id="tc_1", platform=Platform.TWITCASTING)
+        conductor.add_channel(channel_id="@ArisugawaRinne", platform=Platform.YOUTUBE)
+
+        await conductor._start_recording("chzzk:chzzk_1", is_retry=True)
+        await conductor._start_recording("twitcasting:tc_1", is_retry=True)
+        await conductor._start_recording("youtube:@ArisugawaRinne", is_retry=True)
+
+        assert seen[0]["cookie_str"] == "NID_AUT=aut_val; NID_SES=ses_val"
+        assert seen[0]["fallback_cookie_file"] is None
+
+        assert seen[1]["cookie_str"] is None
+
+        assert seen[2]["cookie_str"] is None
+        assert seen[2]["fallback_cookie_file"] is not None
+        assert seen[2]["fallback_cookie_file"] != str(yt_cookie)
+        assert seen[2]["fallback_content"] == self.YT_COOKIES
+        assert not Path(seen[2]["fallback_cookie_file"]).exists()

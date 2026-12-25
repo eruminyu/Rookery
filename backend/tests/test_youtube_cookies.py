@@ -27,6 +27,25 @@ def test_is_youtube_url() -> None:
     assert not is_youtube_url("https://twitcasting.tv/user")
 
 
+def test_is_youtube_url_judges_by_host_not_substring() -> None:
+    """주소에 youtube.com/이 섞여 있어도 실제 접속할 호스트가 다르면 유튜브가 아니다."""
+    assert is_youtube_url("youtube.com/live/IS_NM8c020w")
+    assert is_youtube_url("HTTPS://WWW.YouTube.com/watch?v=IS_NM8c020w")
+    assert is_youtube_url("youtube.com/redirect?q=http://example.com")
+    for lookalike in (
+        "http://127.0.0.1:8000/?u=youtube.com/",
+        "http://192.168.0.1/youtube.com/live/x",
+        "https://youtube.com.example.net/watch?v=x",
+        "https://notyoutube.com/watch?v=x",
+        "https://youtube.com@example.net/watch?v=x",
+        "file:///etc/passwd?youtube.com/",
+        "http://[youtube.com/",
+        "@GoogleDeepMind",
+        "",
+    ):
+        assert not is_youtube_url(lookalike), lookalike
+
+
 def test_convert_netscape_format_passthrough() -> None:
     raw = (
         "# Netscape HTTP Cookie File\n"

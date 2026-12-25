@@ -20,6 +20,7 @@ import sys
 import time
 from pathlib import Path
 from typing import Any, Optional
+from urllib.parse import urlsplit
 
 import httpx
 import websockets
@@ -35,10 +36,26 @@ _YOUTUBE_LOGIN_URL = (
 )
 
 
+_YOUTUBE_HOSTS = ("youtube.com", "youtu.be", "youtube-nocookie.com")
+
+
 def is_youtube_url(url: str) -> bool:
-    """YouTube 동영상/라이브/단축 URL인지 확인한다."""
-    lower = url.lower()
-    return "youtube.com/" in lower or "youtu.be/" in lower
+    """YouTube 동영상/라이브/단축 URL인지 확인한다.
+
+    문자열에 youtube.com/이 들어 있는지만 보면 `http://내부주소/?u=youtube.com/` 같은 값에도
+    서버가 요청을 보내고 유튜브 쿠키까지 붙이게 되므로, 실제로 접속할 호스트로 판정한다.
+    """
+    raw = url.strip()
+    if not re.match(r"[a-zA-Z][a-zA-Z0-9+.\-]*://", raw):
+        raw = f"https://{raw}"
+    try:
+        parts = urlsplit(raw)
+        host = (parts.hostname or "").rstrip(".")
+    except ValueError:
+        return False
+    if parts.scheme not in ("http", "https"):
+        return False
+    return any(host == known or host.endswith(f".{known}") for known in _YOUTUBE_HOSTS)
 
 
 def youtube_cookie_file() -> Optional[str]:

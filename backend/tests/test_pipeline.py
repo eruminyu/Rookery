@@ -213,9 +213,10 @@ class TestYtdlpLiveCookieFallback:
     @pytest.mark.asyncio
     async def test_success_never_uses_the_cookie(self, pipeline, ffmpeg_cmds, tmp_path, monkeypatch):
         from unittest.mock import AsyncMock
+        from app.engine.pipeline.ytdlp import _StreamInput
 
-        extract = AsyncMock(return_value=("https://hls.example/live.m3u8", {}, None))
-        monkeypatch.setattr(pipeline, "_extract_hls_url", extract)
+        extract = AsyncMock(return_value=[_StreamInput(url="https://hls.example/live.m3u8", http_headers={})])
+        monkeypatch.setattr(pipeline, "_extract_streams", extract)
 
         await self._start(pipeline, tmp_path, self.LENT)
 
@@ -226,16 +227,19 @@ class TestYtdlpLiveCookieFallback:
     @pytest.mark.asyncio
     async def test_failure_retries_once_with_the_cookie(self, pipeline, ffmpeg_cmds, tmp_path, monkeypatch):
         from unittest.mock import AsyncMock
+        from app.engine.pipeline.ytdlp import _StreamInput
 
         extract = AsyncMock(side_effect=[
             RuntimeError("yt-dlp URL 추출 실패 (code=1): ERROR: This video is only available for registered users"),
-            (
-                "https://hls.twitcasting.tv/live.m3u8",
-                {"Origin": "https://twitcasting.tv"},
-                "tc_ss=abc; Domain=.twitcasting.tv; Path=/; Secure; Expires=1790000000",
-            ),
+            [
+                _StreamInput(
+                    url="https://hls.twitcasting.tv/live.m3u8",
+                    http_headers={"Origin": "https://twitcasting.tv"},
+                    cookies="tc_ss=abc; Domain=.twitcasting.tv; Path=/; Secure; Expires=1790000000",
+                )
+            ],
         ])
-        monkeypatch.setattr(pipeline, "_extract_hls_url", extract)
+        monkeypatch.setattr(pipeline, "_extract_streams", extract)
 
         await self._start(pipeline, tmp_path, self.LENT)
 
@@ -251,7 +255,7 @@ class TestYtdlpLiveCookieFallback:
         from unittest.mock import AsyncMock
 
         extract = AsyncMock(side_effect=RuntimeError("yt-dlp URL 추출 실패"))
-        monkeypatch.setattr(pipeline, "_extract_hls_url", extract)
+        monkeypatch.setattr(pipeline, "_extract_streams", extract)
 
         with pytest.raises(RuntimeError):
             await self._start(pipeline, tmp_path, None)
@@ -265,7 +269,7 @@ class TestYtdlpLiveCookieFallback:
         from unittest.mock import AsyncMock
 
         extract = AsyncMock(side_effect=[RuntimeError("first"), RuntimeError("second")])
-        monkeypatch.setattr(pipeline, "_extract_hls_url", extract)
+        monkeypatch.setattr(pipeline, "_extract_streams", extract)
 
         with pytest.raises(RuntimeError, match="second"):
             await self._start(pipeline, tmp_path, self.LENT)
@@ -302,7 +306,7 @@ class TestYtdlpLiveCookieFallback:
 
         monkeypatch.setattr("app.engine.pipeline.ytdlp.asyncio.create_subprocess_exec", fake_exec)
 
-        url, headers, cookies = await pipeline._extract_hls_url(
+        streams = await pipeline._extract_streams(
             self.LIVE_URL, "best", "NID_AUT=a; NID_SES=b", cookie_file=str(lent)
         )
 
@@ -310,6 +314,200 @@ class TestYtdlpLiveCookieFallback:
         assert cmd[cmd.index("--cookies") + 1] == str(lent)
         assert cmd.count("--cookies") == 1
         assert lent.exists()
-        assert url == payload["url"]
-        assert headers == payload["http_headers"]
-        assert cookies == payload["cookies"]
+        assert len(streams) == 1
+        assert streams[0].url == payload["url"]
+        assert streams[0].http_headers == payload["http_headers"]
+        assert streams[0].cookies == payload["cookies"]
+
+
+class TestYtdlpSplitStreamsAndYoutube:
+    """YouTube 라이브 분리 스트림(video+audio) 추출 및 ffmpeg 다중 입력 매핑 테스트."""
+
+    @pytest.fixture
+    def pipeline(self, monkeypatch):
+        from unittest.mock import AsyncMock
+        from app.engine.pipeline import YtdlpLivePipeline
+        from app.engine.pipeline import ytdlp as ytdlp_module
+
+        monkeypatch.setattr("app.core.config.Settings.resolve_ffmpeg_path", lambda self: "ffmpeg")
+        monkeypatch.setattr(
+            "app.core.config.Settings.resolve_ytdlp_path", lambda self, auto_download=False: "yt-dlp"
+        )
+        monkeypatch.setattr(ytdlp_module, "ffmpeg_supports_extension_picky", lambda path: False)
+        pipeline = YtdlpLivePipeline(channel_id="@ArisugawaRinne")
+        monkeypatch.setattr(pipeline, "_watch_process", AsyncMock())
+        monkeypatch.setattr(pipeline, "_update_statistics_loop", AsyncMock())
+        return pipeline
+
+    @pytest.mark.asyncio
+    async def test_extract_streams_returns_all_split_formats_and_passes_node_runtime(self, pipeline, monkeypatch):
+        import json
+
+        cmds = []
+        payload = {
+            "url": None,
+            "http_headers": {"User-Agent": "UA-Top"},
+            "requested_formats": [
+                {
+                    "format_id": "231",
+                    "url": "https://manifest.googlevideo.com/video.m3u8",
+                    "http_headers": {"User-Agent": "UA-Video"},
+                    "manifest_stream_number": 0,
+                    "protocol": "m3u8_native",
+                },
+                {
+                    "format_id": "234",
+                    "url": "https://manifest.googlevideo.com/audio.m3u8",
+                    "http_headers": {"User-Agent": "UA-Audio"},
+                    "manifest_stream_number": 0,
+                    "protocol": "m3u8_native",
+                },
+            ],
+        }
+
+        class FakeProc:
+            returncode = 0
+
+            async def communicate(self):
+                return json.dumps(payload).encode(), b""
+
+        async def fake_exec(*cmd, **kwargs):
+            cmds.append(list(cmd))
+            return FakeProc()
+
+        monkeypatch.setattr("app.engine.pipeline.ytdlp.asyncio.create_subprocess_exec", fake_exec)
+
+        streams = await pipeline._extract_streams(
+            "https://www.youtube.com/@ArisugawaRinne/live", "480p", None
+        )
+
+        cmd = cmds[0]
+        assert cmd[cmd.index("--format") + 1] == (
+            "best[height<=480]/bestvideo[height<=480]+bestaudio/best/bestvideo+bestaudio"
+        )
+        assert cmd[cmd.index("--js-runtimes") + 1] == "node"
+        assert len(streams) == 2
+        assert streams[0].url == "https://manifest.googlevideo.com/video.m3u8"
+        assert streams[0].http_headers == {"User-Agent": "UA-Video"}
+        assert streams[1].url == "https://manifest.googlevideo.com/audio.m3u8"
+        assert streams[1].http_headers == {"User-Agent": "UA-Audio"}
+
+    @pytest.mark.asyncio
+    async def test_non_youtube_url_does_not_add_js_runtimes(self, pipeline, monkeypatch):
+        import json
+
+        cmds = []
+        payload = {"url": "https://hls.twitcasting.tv/live.m3u8", "http_headers": {}}
+
+        class FakeProc:
+            returncode = 0
+
+            async def communicate(self):
+                return json.dumps(payload).encode(), b""
+
+        async def fake_exec(*cmd, **kwargs):
+            cmds.append(list(cmd))
+            return FakeProc()
+
+        monkeypatch.setattr("app.engine.pipeline.ytdlp.asyncio.create_subprocess_exec", fake_exec)
+
+        await pipeline._extract_streams("https://twitcasting.tv/someone", "best", None)
+        assert "--js-runtimes" not in cmds[0]
+
+    @pytest.mark.asyncio
+    async def test_start_recording_maps_split_streams_with_per_input_headers(self, pipeline, tmp_path, monkeypatch):
+        from unittest.mock import AsyncMock, MagicMock
+        from app.engine.pipeline.ytdlp import _StreamInput
+
+        extract = AsyncMock(
+            return_value=[
+                _StreamInput(
+                    url="https://manifest.googlevideo.com/video.m3u8",
+                    http_headers={"User-Agent": "UA-Video"},
+                    manifest_stream_number=0,
+                    protocol="m3u8_native",
+                ),
+                _StreamInput(
+                    url="https://manifest.googlevideo.com/audio.m3u8",
+                    http_headers={"User-Agent": "UA-Audio"},
+                    manifest_stream_number=1,
+                    protocol="m3u8_native",
+                ),
+            ]
+        )
+        monkeypatch.setattr(pipeline, "_extract_streams", extract)
+
+        ffmpeg_cmds = []
+
+        async def fake_exec(*cmd, **kwargs):
+            ffmpeg_cmds.append(list(cmd))
+            return MagicMock()
+
+        monkeypatch.setattr("app.engine.pipeline.ytdlp.asyncio.create_subprocess_exec", fake_exec)
+
+        await pipeline.start_recording(
+            stream_obj="https://www.youtube.com/@ArisugawaRinne/live",
+            output_dir=str(tmp_path),
+            filename="yt_live.ts",
+            quality="480p",
+        )
+
+        cmd = ffmpeg_cmds[0]
+        i_indices = [idx for idx, arg in enumerate(cmd) if arg == "-i"]
+        h_indices = [idx for idx, arg in enumerate(cmd) if arg == "-headers"]
+        assert len(i_indices) == 2
+        assert len(h_indices) == 2
+        assert h_indices[0] < i_indices[0] < h_indices[1] < i_indices[1]
+        assert cmd[i_indices[0] + 1] == "https://manifest.googlevideo.com/video.m3u8"
+        assert cmd[i_indices[1] + 1] == "https://manifest.googlevideo.com/audio.m3u8"
+        assert cmd[cmd.index("-c") + 1] == "copy"
+        map_positions = [idx for idx, arg in enumerate(cmd) if arg == "-map"]
+        assert [cmd[idx + 1] for idx in map_positions] == ["0:0", "1:1"]
+        assert cmd[cmd.index("-f") + 1] == "mpegts"
+        assert "-cookies" not in cmd
+
+    @pytest.mark.asyncio
+    async def test_cookie_fallback_injects_cookies_for_each_split_stream(self, pipeline, tmp_path, monkeypatch):
+        from unittest.mock import AsyncMock, MagicMock
+        from app.engine.pipeline.ytdlp import _StreamInput
+
+        extract = AsyncMock(
+            side_effect=[
+                RuntimeError("yt-dlp URL 추출 실패"),
+                [
+                    _StreamInput(
+                        url="https://manifest.googlevideo.com/video.m3u8",
+                        http_headers={"User-Agent": "UA"},
+                        cookies="SID=v1; Domain=.youtube.com; Path=/",
+                    ),
+                    _StreamInput(
+                        url="https://manifest.googlevideo.com/audio.m3u8",
+                        http_headers={"User-Agent": "UA"},
+                        cookies="SID=v1; Domain=.youtube.com; Path=/",
+                    ),
+                ],
+            ]
+        )
+        monkeypatch.setattr(pipeline, "_extract_streams", extract)
+
+        ffmpeg_cmds = []
+
+        async def fake_exec(*cmd, **kwargs):
+            ffmpeg_cmds.append(list(cmd))
+            return MagicMock()
+
+        monkeypatch.setattr("app.engine.pipeline.ytdlp.asyncio.create_subprocess_exec", fake_exec)
+
+        await pipeline.start_recording(
+            stream_obj="https://www.youtube.com/@ArisugawaRinne/live",
+            output_dir=str(tmp_path),
+            filename="yt_live.ts",
+            fallback_cookie_file="/tmp/yt_cookies.txt",
+        )
+
+        cmd = ffmpeg_cmds[0]
+        c_indices = [idx for idx, arg in enumerate(cmd) if arg == "-cookies"]
+        i_indices = [idx for idx, arg in enumerate(cmd) if arg == "-i"]
+        assert len(c_indices) == 2
+        assert c_indices[0] < i_indices[0] < c_indices[1] < i_indices[1]
+        assert [cmd[idx + 1] for idx in [i for i, a in enumerate(cmd) if a == "-map"]] == ["0:0", "1:0"]
