@@ -1,25 +1,47 @@
 """
 공용 pytest 픽스처.
 
-두 가지를 격리한다:
-  1. 저장소 — 전역 SQLite 싱글턴을 임시 DB로 교체한다.
-  2. .env — 설정 API 테스트가 개발자의 실제 .env를 덮어쓰지 않게 한다.
+앱은 실행한 PC의 설정과 파일을 그대로 쓴다. 격리하지 않으면 테스트를 한 번 돌리는 것만으로
+사용자의 봇 토큰으로 Discord에 로그인하고, 실제 로그와 데이터에 기록이 남는다.
 
-둘 다 프로세스 전역 상태라 격리하지 않으면 테스트가 실사용 파일을 건드린다.
+네 가지를 격리한다:
+  1. .env — 읽지도 쓰지도 않는다.
+  2. 저장소 — 전역 SQLite 싱글턴을 임시 DB로 교체한다.
+  3. data/ — 앱 시작 과정이 옛 JSON 파일을 옮기므로 임시 폴더를 쓴다.
+  4. logs/service.log — 파일을 열지 않는다.
 """
 
-import pytest
+import logging
+from pathlib import Path
+from unittest.mock import AsyncMock
 
-import app.core.utils as core_utils
-from app.core.config import get_settings
-from app.store.db import Database, set_database
+import pytest
+from fastapi.testclient import TestClient
+
+from app.core import config
+
+# 설정, 로그 파일, data/ 위치는 앱 모듈을 가져오는 순간 정해지므로 아래 import보다 먼저 바꾼다.
+config.Settings.model_config["env_file"] = None
+
+# 핸들러가 이미 있으면 앱이 로그 파일을 열지 않는다.
+_logger = logging.getLogger("chzzk")
+_logger.addHandler(logging.NullHandler())
+_logger.setLevel(logging.INFO)
+
+_data_dir = Path()
+config.resolve_data_dir = lambda: _data_dir
+
+import app.core.utils as core_utils  # noqa: E402
+from app.core.config import get_settings  # noqa: E402
+from app.store.db import Database, set_database  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
 def isolated_database(tmp_path_factory):
-    """테스트마다 빈 임시 DB를 전역 저장소로 주입한다."""
-    db_path = tmp_path_factory.mktemp("store") / "test.db"
-    database = Database(db_path)
+    """테스트마다 빈 임시 DB를 전역 저장소로 주입하고, data/도 그 폴더로 돌린다."""
+    global _data_dir
+    _data_dir = tmp_path_factory.mktemp("store")
+    database = Database(_data_dir / "test.db")
     database.connect()
     set_database(database)
 
@@ -60,3 +82,27 @@ def restore_settings():
             except (AttributeError, ValueError):
                 # 계산된 속성 등 되돌릴 수 없는 항목은 건너뛴다.
                 pass
+
+
+class _OfflinePlatform:
+    """모든 채널이 방송 중이 아니라고 답하는 플랫폼."""
+
+    async def check_live_status(self, channel_id: str) -> dict:
+        return {"is_live": False, "channel_name": None, "title": None}
+
+    def get_stream_url(self, channel_id: str) -> str:
+        return f"https://example.com/{channel_id}"
+
+
+@pytest.fixture
+def client(tmp_path, monkeypatch):
+    """앱을 실제로 시작한 클라이언트. 방송 플랫폼과 GitHub에는 접속하지 않는다."""
+    from app.engine.conductor import Conductor
+    from app.engine.updater import UpdaterService
+    from app.main import app
+
+    monkeypatch.setattr(Conductor, "_get_engine", lambda self, platform: _OfflinePlatform())
+    monkeypatch.setattr(UpdaterService, "start", AsyncMock())
+    get_settings().download_dir = str(tmp_path / "recordings")
+    with TestClient(app) as running:
+        yield running

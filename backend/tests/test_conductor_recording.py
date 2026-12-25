@@ -115,10 +115,12 @@ def conductor(monkeypatch):
     monkeypatch.setattr(FakePipeline, "start_errors", [])
     get_settings().monitor_interval = 0.01
     get_settings().max_record_retries = 2
+    get_settings().chat_archive_enabled = False
 
     conductor = Conductor(notifier=Mock())
     conductor.add_channel("ch1")
     conductor._running = True
+    conductor._chzzk_engine = Platforms(httpx.ConnectError("테스트에서는 접속하지 않는다"))
     return conductor
 
 

@@ -6,18 +6,9 @@ test_api_notifications.py
 """
 
 import pytest
-from fastapi.testclient import TestClient
 
 from app.core.config import Settings, get_settings
-from app.main import app
 from app.services.notifications import KIND_LABELS
-
-
-@pytest.fixture
-def client():
-    """lifespan 없이 라우터만 띄운다 (감시 루프를 돌리지 않기 위해)."""
-    with TestClient(app) as c:
-        yield c
 
 
 class TestSettingsExposure:
@@ -162,7 +153,7 @@ class TestNotificationDiagnostics:
 
     def test_test_notification_queues_when_configured(self, client):
         settings = get_settings()
-        settings.discord_webhook_url = "https://discord.com/api/webhooks/x/y"
+        settings.discord_webhook_url = "https://127.0.0.1:9/api/webhooks/x/y"  # 아무도 받지 않는 주소
         settings.discord_notify_events = "all"
 
         resp = client.post("/api/settings/discord/test")
