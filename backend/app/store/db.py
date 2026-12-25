@@ -108,17 +108,27 @@ class Database:
 
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:
-        """쓰기 트랜잭션. 예외 발생 시 롤백한다."""
+        """쓰기 트랜잭션. 예외 발생 시 롤백한다.
+
+        트랜잭션 안에서 다시 열 수 있다. 안쪽에서 실패하면 안쪽 변경만 되돌리고,
+        실제 저장은 바깥 트랜잭션이 끝날 때 한 번에 이뤄진다.
+        """
         conn = self._require()
         with self._lock:
-            conn.execute("BEGIN IMMEDIATE")
+            nested = conn.in_transaction
+            conn.execute("SAVEPOINT nested" if nested else "BEGIN IMMEDIATE")
             try:
                 yield conn
+                conn.execute("RELEASE nested" if nested else "COMMIT")
             except BaseException:
-                conn.execute("ROLLBACK")
+                # 디스크가 가득 차면 SQLite가 스스로 롤백한다. 그때 또 롤백하면 원래 오류가 가려진다.
+                if conn.in_transaction:
+                    if nested:
+                        conn.execute("ROLLBACK TO nested")
+                        conn.execute("RELEASE nested")
+                    else:
+                        conn.execute("ROLLBACK")
                 raise
-            else:
-                conn.execute("COMMIT")
 
     def execute(self, sql: str, params: Sequence[Any] = ()) -> None:
         """단일 쓰기 문을 실행한다."""

@@ -327,8 +327,8 @@ class VodRepository:
         """전체 작업 목록을 교체한다 (완료 작업 일괄 삭제 등에 사용)."""
         with self._db.transaction() as conn:
             conn.execute("DELETE FROM vod_tasks")
-        for task_id, record in records.items():
-            self.upsert(task_id, record)
+            for task_id, record in records.items():
+                self.upsert(task_id, record)
 
     def delete(self, task_id: str) -> None:
         self._db.execute("DELETE FROM vod_tasks WHERE task_id = ?", (task_id,))

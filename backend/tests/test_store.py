@@ -6,6 +6,8 @@ SQLite 저장소의 스키마 마이그레이션, 레포지토리 동작, JSON �
 """
 
 import json
+import sqlite3
+from pathlib import Path
 
 import pytest
 
@@ -67,6 +69,46 @@ class TestSchema:
                 raise RuntimeError("의도적 실패")
 
         assert repo.list_all() == ["살아남는태그"]
+
+    def test_nested_transaction_is_undone_with_the_outer_one(self, db):
+        repo = TagRepository(db)
+
+        with pytest.raises(RuntimeError):
+            with db.transaction():
+                repo.add("안쪽")
+                raise RuntimeError("의도적 실패")
+        assert repo.list_all() == []
+
+        with db.transaction():
+            repo.add("하나")
+            repo.add("둘")
+        assert repo.list_all() == ["하나", "둘"]
+
+    def test_failed_nested_transaction_does_not_undo_the_outer_one(self, db):
+        repo = TagRepository(db)
+
+        with db.transaction():
+            repo.add("바깥")
+            with pytest.raises(RuntimeError):
+                with db.transaction():
+                    repo.add("안쪽")
+                    raise RuntimeError("의도적 실패")
+            repo.add("그다음")
+
+        assert repo.list_all() == ["바깥", "그다음"]
+
+    def test_failed_commit_does_not_block_later_writes(self, db):
+        """커밋이 실패한 트랜잭션이 열린 채 남으면 재시작 전까지 아무것도 저장되지 않는다."""
+        db.execute("CREATE TABLE parent (id INTEGER PRIMARY KEY)")
+        db.execute(
+            "CREATE TABLE child (id INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED)"
+        )
+
+        with pytest.raises(sqlite3.IntegrityError):
+            db.execute("INSERT INTO child VALUES (1)")
+
+        TagRepository(db).add("다음 저장")
+        assert TagRepository(db).list_all() == ["다음 저장"]
 
 
 class TestChannelRepository:
@@ -209,6 +251,35 @@ class TestVodRepository:
 
         records = repo.list_all()
         assert [r["task_id"] for r in records] == ["new"]
+
+    def test_replace_all_keeps_old_records_when_the_disk_is_full(self, db):
+        repo = VodRepository(db)
+        for i in range(3):
+            repo.upsert(f"old{i}", {"url": "u", "state": "completed"})
+        pages = db.query_one("PRAGMA page_count")[0]
+        db.query(f"PRAGMA max_page_count = {pages + 1}")
+
+        with pytest.raises(sqlite3.OperationalError, match="full"):
+            repo.replace_all({f"new{i}": {"url": "u" * 4000, "state": "completed"} for i in range(20)})
+
+        assert [r["task_id"] for r in repo.list_all()] == ["old0", "old1", "old2"]
+
+        # 공간이 생기면 다시 저장된다.
+        db.query("PRAGMA max_page_count = 100000")
+        repo.replace_all({"new": {"url": "u", "state": "completed"}})
+        assert [r["task_id"] for r in repo.list_all()] == ["new"]
+
+    def test_replace_all_keeps_old_records_when_a_record_is_invalid(self, db):
+        repo = VodRepository(db)
+        repo.upsert("old", {"url": "u", "state": "completed"})
+
+        with pytest.raises(ValueError):
+            repo.replace_all({
+                "new": {"url": "u", "state": "completed"},
+                "bad": {"url": "u", "state": "completed", "progress": "절반"},
+            })
+
+        assert [r["task_id"] for r in repo.list_all()] == ["old"]
 
 
 class TestOrdering:
@@ -388,6 +459,226 @@ class TestJsonMigration:
             "태그": 0,
             "대기 알림": 0,
         }
+
+
+class TestJsonMigrationRetry:
+    """이관에 실패한 종류는 다음 실행 때 다시 시도한다. 성공한 종류가 두 번 들어가면 안 된다."""
+
+    CHANNELS = {
+        "chzzk:abc": {"platform": "chzzk", "channel_id": "abc", "auto_record": True},
+        "x_spaces:user": {"platform": "x_spaces", "channel_id": "user", "auto_record": True},
+    }
+    HISTORY = [
+        {"composite_key": "chzzk:abc", "channel_id": "abc", "ended_at": f"2026-01-0{day}T00:00:00"}
+        for day in (1, 2, 3)
+    ]
+
+    @pytest.fixture
+    def data_dir(self, tmp_path):
+        folder = tmp_path / "data"
+        folder.mkdir()
+        self._write(folder, "channels.json", self.CHANNELS)
+        self._write(folder, "live_history.json", self.HISTORY)
+        self._write(folder, "vod_history.json", [{"task_id": "t1", "url": "u", "state": "completed"}])
+        self._write(folder, "user_preferences.json", {"tags": ["게임", "음악"]})
+        return folder
+
+    @staticmethod
+    def _write(folder, name, payload, encoding="utf-8"):
+        (folder / name).write_text(json.dumps(payload, ensure_ascii=False), encoding=encoding)
+
+    @staticmethod
+    def _lock(monkeypatch, *names):
+        """다른 프로그램이 파일을 잡고 있어 읽지 못하는 상황을 만든다."""
+        original = Path.read_text
+
+        def read_text(self, *args, **kwargs):
+            if self.name in names:
+                raise PermissionError(13, "used by another process")
+            return original(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "read_text", read_text)
+
+    @staticmethod
+    def _counts(db):
+        return {
+            table: db.query_one(f"SELECT COUNT(*) FROM {table}")[0]
+            for table in ("channels", "live_history", "vod_tasks", "tags")
+        }
+
+    ALL = {"channels": 2, "live_history": 3, "vod_tasks": 1, "tags": 2}
+
+    @pytest.mark.parametrize("name", [
+        "channels.json", "live_history.json", "vod_history.json", "user_preferences.json",
+    ])
+    def test_unreadable_file_is_retried_alone(self, db, data_dir, monkeypatch, name):
+        with monkeypatch.context() as patch:
+            self._lock(patch, name)
+            migrate_json_files(db, data_dir)
+
+        assert db.get_meta(MIGRATION_FLAG) is None
+        assert (data_dir / name).exists()
+
+        # 성공한 종류의 원본이 다시 놓여 있어도(보관 실패, 백업 복원) 두 번 넣지 않는다.
+        for archived in data_dir.glob("*.migrated"):
+            archived.rename(archived.with_suffix(""))
+        results = migrate_json_files(db, data_dir)
+
+        assert len(results) == 1
+        assert self._counts(db) == self.ALL
+        assert db.get_meta(MIGRATION_FLAG) is not None
+        assert migrate_json_files(db, data_dir) == {}
+
+    def test_broken_file_is_migrated_after_it_is_repaired(self, db, data_dir):
+        (data_dir / "channels.json").write_text("{ 깨진 JSON", encoding="utf-8")
+
+        for _ in range(2):
+            assert migrate_json_files(db, data_dir)["채널 목록"] == 0
+            assert db.get_meta(MIGRATION_FLAG) is None
+
+        self._write(data_dir, "channels.json", self.CHANNELS)
+        assert migrate_json_files(db, data_dir) == {"채널 목록": 2}
+        assert self._counts(db) == self.ALL
+
+    def test_failure_while_saving_leaves_nothing_behind(self, db, data_dir, monkeypatch):
+        original = LiveHistoryRepository.add_session
+        calls = []
+
+        def add_session(self, entry):
+            calls.append(entry)
+            if len(calls) == 3:
+                raise sqlite3.OperationalError("database or disk is full")
+            original(self, entry)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(LiveHistoryRepository, "add_session", add_session)
+            assert migrate_json_files(db, data_dir)["녹화 이력"] == 0
+
+        assert self._counts(db) == {**self.ALL, "live_history": 0}
+        assert (data_dir / "live_history.json").exists()
+
+        assert migrate_json_files(db, data_dir) == {"녹화 이력": 3}
+        assert self._counts(db) == self.ALL
+
+    def test_retry_is_merged_with_data_added_in_between(self, db, data_dir, monkeypatch):
+        """이관에 실패한 채로 프로그램을 쓰는 동안 새로 쌓인 데이터는 그대로 남는다."""
+        with monkeypatch.context() as patch:
+            self._lock(patch, *(path.name for path in data_dir.iterdir()))
+            migrate_json_files(db, data_dir)
+        assert self._counts(db) == dict.fromkeys(self.ALL, 0)
+
+        ChannelRepository(db).upsert("chzzk:abc", "chzzk", "abc", auto_record=False)
+        ChannelRepository(db).upsert("chzzk:new", "chzzk", "new", auto_record=True)
+        LiveHistoryRepository(db).add_session({"composite_key": "chzzk:new", "channel_id": "new"})
+        VodRepository(db).upsert("t1", {"url": "바뀐 주소", "state": "completed"})
+        VodRepository(db).upsert("t2", {"url": "u", "state": "completed"})
+        TagRepository(db).add("음악")
+
+        migrate_json_files(db, data_dir)
+
+        channels = {c["composite_key"]: c["auto_record"] for c in ChannelRepository(db).list_all()}
+        assert channels == {"chzzk:abc": False, "chzzk:new": True, "x_spaces:user": True}
+        assert self._counts(db) == {"channels": 3, "live_history": 4, "vod_tasks": 2, "tags": 2}
+        assert {r["task_id"]: r["url"] for r in VodRepository(db).list_all()} == {
+            "t1": "바뀐 주소", "t2": "u",
+        }
+
+    def test_pending_notifications_are_merged_on_retry(self, db, tmp_path, monkeypatch):
+        def note(note_id):
+            return {"id": note_id, "kind": "system", "title": "t", "created_at": 1.0}
+
+        self._write(tmp_path, "pending_notifications.json", [note("a"), note("b")])
+        with monkeypatch.context() as patch:
+            self._lock(patch, "pending_notifications.json")
+            migrate_json_files(db, tmp_path)
+        NotificationRepository(db).replace_all([note("b"), note("c")])
+
+        assert migrate_json_files(db, tmp_path) == {"대기 알림": 1}
+        assert sorted(n["id"] for n in NotificationRepository(db).list_all()) == ["a", "b", "c"]
+
+    def test_stopping_before_the_original_is_archived_does_not_duplicate(
+        self, db, data_dir, monkeypatch
+    ):
+        import app.store.migrate_json as migrate_json
+
+        def killed(path):
+            raise KeyboardInterrupt
+
+        with monkeypatch.context() as patch:
+            self._lock(patch, "live_history.json")
+            migrate_json_files(db, data_dir)
+        with monkeypatch.context() as patch:
+            patch.setattr(migrate_json, "_archive", killed)
+            with pytest.raises(KeyboardInterrupt):
+                migrate_json_files(db, data_dir)
+        assert (data_dir / "live_history.json").exists()
+
+        migrate_json_files(db, data_dir)
+
+        assert self._counts(db) == self.ALL
+        assert db.get_meta(MIGRATION_FLAG) is not None
+
+    def test_one_invalid_record_does_not_block_the_rest(self, db, data_dir):
+        self._write(data_dir, "channels.json", {
+            "chzzk:abc": {"platform": None, "channel_id": None, "auto_record": True},
+            "twitcasting:g:123": {"auto_record": True},
+            "chzzk:bad": {"platform": {"이상한": "값"}},
+            "x_spaces:user": self.CHANNELS["x_spaces:user"],
+        })
+        self._write(data_dir, "live_history.json", [
+            {"composite_key": None, "channel_id": None}, "문자열", *self.HISTORY,
+        ])
+        self._write(data_dir, "vod_history.json", {
+            "bad": {"url": "u", "progress": "절반"}, "t1": {"url": "u", "state": "completed"},
+        })
+
+        migrate_json_files(db, data_dir)
+
+        channels = {c["composite_key"]: (c["platform"], c["channel_id"])
+                    for c in ChannelRepository(db).list_all()}
+        assert channels == {
+            "chzzk:abc": ("chzzk", "abc"),
+            "twitcasting:g:123": ("twitcasting", "g:123"),
+            "x_spaces:user": ("x_spaces", "user"),
+        }
+        assert self._counts(db)["vod_tasks"] == 1
+        assert self._counts(db)["live_history"] >= len(self.HISTORY)
+        # 고칠 수 없는 항목 때문에 매번 다시 시도하지 않는다. 원본은 보관돼 있다.
+        assert db.get_meta(MIGRATION_FLAG) is not None
+        assert (data_dir / "channels.json.migrated").exists()
+
+    def test_file_saved_with_a_bom(self, db, data_dir):
+        """메모장으로 고쳐 저장한 파일."""
+        self._write(data_dir, "channels.json", self.CHANNELS, encoding="utf-8-sig")
+
+        assert migrate_json_files(db, data_dir)["채널 목록"] == 2
+
+    def test_unknown_format_is_not_treated_as_done(self, db, data_dir):
+        self._write(data_dir, "channels.json", ["abc"])
+
+        assert migrate_json_files(db, data_dir)["채널 목록"] == 0
+        assert db.get_meta(MIGRATION_FLAG) is None
+        assert (data_dir / "channels.json").exists()
+
+    def test_skipped_kind_is_not_imported_later(self, db, data_dir):
+        """이미 데이터가 있어 건너뛴 종류는, 다른 종류를 다시 시도할 때도 가져오지 않는다."""
+        repo = ChannelRepository(db)
+        repo.upsert("chzzk:existing", "chzzk", "existing", auto_record=True)
+        (data_dir / "live_history.json").write_text("{ 깨진 JSON", encoding="utf-8")
+        migrate_json_files(db, data_dir)
+        repo.delete("chzzk:existing")
+
+        assert migrate_json_files(db, data_dir) == {"녹화 이력": 0}
+        assert repo.list_all() == []
+
+    @pytest.mark.parametrize("empty", ["{}", "[]", "null"])
+    def test_empty_file_has_nothing_to_retry(self, db, data_dir, empty):
+        (data_dir / "channels.json").write_text(empty, encoding="utf-8")
+
+        assert migrate_json_files(db, data_dir)["채널 목록"] == 0
+        assert db.get_meta(MIGRATION_FLAG) is not None
+
+
 class TestDbFilenameMigration:
     """Rookery 리네이밍 시 구버전 DB 파일을 잃지 않는지 검증한다.
 
