@@ -17,7 +17,6 @@ import shutil
 import subprocess
 import sys
 import threading
-import time
 import webbrowser
 from pathlib import Path
 
@@ -101,6 +100,15 @@ def _find_ffmpeg() -> str | None:
 
     # 2) 시스템 PATH
     return shutil.which("ffmpeg")
+
+
+def _windows_powershell_env() -> dict[str, str]:
+    """윈도우 기본 PowerShell에 넘길 환경 변수를 만든다.
+
+    PowerShell 7 창에서 앱을 켜면 그쪽 모듈 경로(PSModulePath)가 그대로 넘어간다. 기본 PowerShell이
+    맞지 않는 모듈을 불러와 압축 풀기가 실패하므로, 빼서 스스로 제 경로를 찾게 한다.
+    """
+    return {name: value for name, value in os.environ.items() if name.upper() != "PSMODULEPATH"}
 
 
 def _run_dependency_check() -> bool:
@@ -210,6 +218,7 @@ def _run_dependency_check() -> bool:
                 
                 result = subprocess.run(
                     ["powershell", "-NoProfile", "-Command", ps_script],
+                    env=_windows_powershell_env(),
                     check=False,
                 )
                 
@@ -292,7 +301,7 @@ def _run_tray(url: str, stop_event: threading.Event) -> None:
 _SHUTDOWN_TIMEOUT = 60
 
 
-def _run_server(stop_event: threading.Event, finished: threading.Event) -> None:
+def _run_server(url: str, stop_event: threading.Event, finished: threading.Event) -> None:
     """서버를 실행하고, 정리까지 마치면 finished를 켠다. (별도 스레드에서 호출)"""
     try:
         from app.server import create_server
@@ -306,7 +315,17 @@ def _run_server(stop_event: threading.Event, finished: threading.Event) -> None:
             stop_event.wait()
             server.should_exit = True
 
-        threading.Thread(target=_watch_stop, daemon=True).start()
+        def _open_browser():
+            # 처음 켤 때는 백신이 파일을 검사하느라 20초 넘게 걸리기도 한다. 시간을 정해 두고 열면
+            # "연결할 수 없음" 화면이 먼저 나온다. 이미 켜 둔 Rookery가 포트를 쓰고 있어 시작하지
+            # 못했을 때도 열어야 그 화면으로 갈 수 있다.
+            while not server.started and not finished.wait(timeout=0.2):
+                pass
+            if not stop_event.is_set():
+                webbrowser.open(url)
+
+        for task in (_watch_stop, _open_browser):
+            threading.Thread(target=task, daemon=True).start()
         server.run()
     finally:
         finished.set()
@@ -323,12 +342,10 @@ def _run_desktop() -> None:
     watch_console(stop_event.set, finished, handle_ctrl_c=True)
 
     # 서버를 별도 스레드에서 실행
-    server_thread = threading.Thread(target=_run_server, args=(stop_event, finished), daemon=True)
+    server_thread = threading.Thread(
+        target=_run_server, args=(url, stop_event, finished), daemon=True
+    )
     server_thread.start()
-
-    # 서버 기동 대기 후 브라우저 자동 오픈
-    time.sleep(1.5)
-    webbrowser.open(url)
 
     # 트레이 아이콘 실행 (메인 스레드 블로킹)
     _run_tray(url, stop_event)

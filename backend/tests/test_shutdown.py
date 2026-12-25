@@ -281,7 +281,6 @@ def launcher(monkeypatch):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     monkeypatch.setattr(module, "webbrowser", types.SimpleNamespace(open=lambda _url: None))
-    monkeypatch.setattr(module, "time", types.SimpleNamespace(sleep=lambda _seconds: None))
     # 실제로 등록하면 테스트를 Ctrl+C로 멈출 수 없게 된다.
     monkeypatch.setattr(server_module, "watch_console", lambda *_, **__: None)
     return module
@@ -290,6 +289,25 @@ def launcher(monkeypatch):
 def _choose_quit() -> None:
     icon = _Icon.current
     next(item for item in icon.menu if item.text == "종료").action(icon, None)
+
+
+class _SlowServer:
+    """시작하는 데 시간이 걸리는 서버. 포트를 이미 쓰고 있으면 시작하지 못하고 끝난다."""
+
+    def __init__(self, port_free: bool = True) -> None:
+        self.state = "starting"
+        self.should_exit = False
+        self._result = "started" if port_free else "failed"
+
+    @property
+    def started(self) -> bool:
+        return self.state == "started"
+
+    def run(self) -> None:
+        time.sleep(0.3)
+        self.state = self._result
+        while self.started and not self.should_exit:
+            time.sleep(0.01)
 
 
 class TestDesktop:
@@ -309,6 +327,7 @@ class TestDesktop:
 
     def test_quitting_waits_for_the_server_to_finish(self, launcher, monkeypatch):
         class Server:
+            started = True
             should_exit = False
             cleaned_up = False
 
@@ -325,6 +344,36 @@ class TestDesktop:
         launcher._run_desktop()
 
         assert server.cleaned_up
+
+    @pytest.mark.parametrize(
+        ("port_free", "state"), [(True, "started"), (False, "failed")], ids=["first", "second"]
+    )
+    def test_browser_waits_for_the_server(self, launcher, monkeypatch, port_free, state):
+        """먼저 열면 "연결할 수 없음"이 나온다. 두 번째로 켰을 때도 열어야 켜 둔 화면으로 간다."""
+        server = _SlowServer(port_free)
+        opened = []
+
+        def open_browser(_url):
+            opened.append(server.state)
+            _choose_quit()
+
+        monkeypatch.setattr(launcher.webbrowser, "open", open_browser)
+        monkeypatch.setattr(server_module, "create_server", lambda: server)
+
+        launcher._run_desktop()
+
+        assert opened == [state]
+
+    def test_browser_stays_closed_when_quitting_during_the_start(self, launcher, monkeypatch):
+        opened = []
+        monkeypatch.setattr(launcher.webbrowser, "open", opened.append)
+        monkeypatch.setattr(server_module, "create_server", _SlowServer)
+        threading.Timer(0.1, _choose_quit).start()
+
+        launcher._run_desktop()
+        time.sleep(0.3)  # 브라우저를 여는 스레드가 끝날 시간
+
+        assert opened == []
 
 
 class TestCli:
