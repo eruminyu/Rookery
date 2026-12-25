@@ -5,6 +5,7 @@ Rookery: 공통 유틸리티
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 from functools import lru_cache
@@ -132,8 +133,17 @@ def extract_youtube_id(value: str) -> str:
     return value
 
 
+# Windows는 파일명 길이를 글자 수로, 그 밖의 OS는 UTF-8 바이트로 잰다(보통 255바이트).
+_FILENAME_LIMIT_IN_BYTES = os.name != "nt"
+# `.ts`, `.jsonl`, `.mp4.part-Frag123.part` 같은 접미사가 붙을 자리를 남긴 값.
+_MAX_FILENAME_BYTES = 200
+
+
 def clean_filename(name: str, max_length: int = 150) -> str:
     """파일명에서 사용할 수 없는 특수문자를 제거한다.
+
+    한글은 한 글자가 3바이트라 150자로 잘라도 Linux에서는 파일을 만들지 못한다.
+    그런 환경에서는 바이트 상한을 함께 적용한다.
 
     Args:
         name: 원본 파일명.
@@ -144,8 +154,11 @@ def clean_filename(name: str, max_length: int = 150) -> str:
     """
     # Windows 파일명 금지 문자: \ / : * ? " < > |
     cleaned = re.sub(r'[\\/:*?"<>|]', "_", name)
-    cleaned = cleaned.strip()
-    return cleaned[:max_length]
+    cleaned = cleaned.strip()[:max_length]
+    if _FILENAME_LIMIT_IN_BYTES:
+        # 글자 중간에서 잘린 바이트는 decode의 ignore가 버린다.
+        cleaned = cleaned.encode("utf-8", "ignore")[:_MAX_FILENAME_BYTES].decode("utf-8", "ignore")
+    return cleaned
 
 
 def update_env_file(updates: dict[str, str]) -> None:

@@ -11,9 +11,12 @@ from pathlib import Path
 from typing import Optional
 
 from app.core.config import get_settings
+from app.core.errors import describe_output
 from app.core.logger import logger
+from app.core.process import SPAWN_OPTIONS, drain, kill_tree, run_captured
 from app.core.utils import ffmpeg_supports_extension_picky
 
+from app.engine.pipeline.meter import TransferMeter
 from app.engine.pipeline.state import RecordingState
 from app.engine.youtube_cookies import is_youtube_url
 
@@ -27,6 +30,7 @@ class _StreamInput:
     cookies: Optional[str] = None
     manifest_stream_number: int = 0
     protocol: Optional[str] = None
+    acodec: Optional[str] = None
 
 
 class YtdlpLivePipeline:
@@ -49,20 +53,45 @@ class YtdlpLivePipeline:
         "480p":  "best[height<=480]/bestvideo[height<=480]+bestaudio/best/bestvideo+bestaudio",
     }
 
+    # 녹화 형식(확장자) → ffmpeg 출력 옵션.
+    # MP4는 조각 단위로 쓴다. 일반 MP4는 끝낼 때 색인을 쓰므로 중간에 끊기면 파일이 열리지 않는다.
+    # MKV·MP4는 텍스트 자막까지 담으려다 실패할 수 있어 TS처럼 영상과 음성만 담는다.
+    _CONTAINER_ARGS: dict[str, list[str]] = {
+        "ts": ["-f", "mpegts"],
+        "mkv": ["-sn", "-dn", "-f", "matroska"],
+        "mp4": [
+            "-sn", "-dn", "-f", "mp4",
+            "-movflags", "+frag_keyframe+delay_moov+default_base_moof",
+        ],
+    }
+
+    #: 방송 서버가 이 시간(마이크로초) 동안 아무것도 보내지 않으면 그 연결을 포기한다.
+    #: 제한이 없으면 ffmpeg는 응답을 멈춘 서버를 끝없이 기다린다.
+    _READ_TIMEOUT_US = 20_000_000
+    #: yt-dlp가 방송 주소를 추출하는 데 허용하는 시간(초).
+    _EXTRACT_TIMEOUT = 120.0
+    #: 중지를 요청한 뒤 강제로 끝내기까지 기다리는 시간(초).
+    _STOP_TIMEOUT = 10.0
+    #: 녹화 통계를 갱신하는 주기(초).
+    _STATS_INTERVAL = 2.0
+    #: 파일이 이 횟수만큼 연속으로 자라지 않으면(약 5분) 멈춘 것으로 보고 다시 시작하게 한다.
+    #: 방송인이 잠시 끊겨 새 조각이 없는 동안은 ffmpeg가 스스로 기다리므로 넉넉히 잡는다.
+    _STALL_TICKS = 150
+
     def __init__(self, channel_id: str) -> None:
         self._channel_id = channel_id
         self._state = RecordingState.IDLE
         self._process: Optional[asyncio.subprocess.Process] = None
         self._output_path: Optional[str] = None
         self._start_time: Optional[datetime] = None
-        self._intentional_stop = False
-
-        # 녹화 통계 (FFmpegPipeline과 동일 구조)
-        self._file_size_bytes: int = 0
-        self._download_speed: float = 0.0
-        self._bitrate: float = 0.0
-        self._last_size: int = 0
-        self._last_check_time: Optional[datetime] = None
+        self._end_time: Optional[datetime] = None
+        self._stalled = False
+        self._failure: Optional[str] = None
+        self._meter = TransferMeter()
+        # 정상 종료·오류·중지 중 무엇으로 끝났든 켜진다.
+        self._finished = asyncio.Event()
+        # asyncio는 태스크를 약하게만 참조하므로 끝날 때까지 들고 있는다.
+        self._background: list[asyncio.Task] = []
 
     @property
     def state(self) -> RecordingState:
@@ -81,19 +110,34 @@ class YtdlpLivePipeline:
         start = self._start_time
         if start is None:
             return 0.0
-        return (datetime.now() - start).total_seconds()
+        return ((self._end_time or datetime.now()) - start).total_seconds()
 
     @property
     def file_size_bytes(self) -> int:
-        return self._file_size_bytes
+        return self._meter.size
 
     @property
     def download_speed(self) -> float:
-        return self._download_speed
+        return self._meter.speed_mb
 
     @property
     def bitrate(self) -> float:
-        return self._bitrate
+        return self._meter.bitrate_kbps
+
+    @property
+    def active_seconds(self) -> float:
+        """실제로 데이터가 들어온 시간. 재시도 횟수를 다시 셀지 정하는 데 쓴다."""
+        return self._meter.active_seconds
+
+    @property
+    def failure(self) -> Optional[str]:
+        """녹화가 끊긴 이유. 끊기지 않았으면 None."""
+        return self._failure
+
+    @property
+    def died_without_data(self) -> bool:
+        """ffmpeg가 뜨기는 했지만 아무것도 받지 못하고 끝났는지."""
+        return self._start_time is not None and self._finished.is_set() and self._meter.size == 0
 
     async def start_recording(
         self,
@@ -106,6 +150,7 @@ class YtdlpLivePipeline:
         quality: str = "best",
         cookie_str: Optional[str] = None,
         fallback_cookie_file: Optional[str] = None,
+        container: Optional[str] = None,
     ) -> str:
         """yt-dlp로 HLS URL을 추출한 뒤 ffmpeg으로 직접 녹화한다.
 
@@ -119,6 +164,7 @@ class YtdlpLivePipeline:
             cookie_str: Chzzk 쿠키 문자열 (NID_AUT=...; NID_SES=...).
             fallback_cookie_file: 쿠키 없이 URL 추출에 실패했을 때만 쓰는 로그인 쿠키
                 파일(TwitCasting). 빌려받은 사본이며 지우는 건 빌려준 쪽 몫이다.
+            container: 녹화 형식("ts", "mkv", "mp4"). None이면 설정값을 쓴다.
 
         Returns:
             출력 파일 경로.
@@ -130,45 +176,79 @@ class YtdlpLivePipeline:
         page_url = str(stream_obj) if stream_obj else ""
         settings = get_settings()
 
-        save_dir = Path(output_dir or settings.download_dir)
-        save_dir.mkdir(parents=True, exist_ok=True)
-
         if not filename:
             now = datetime.now()
             ts_str = now.strftime("%Y-%m-%d %H：%M")
-            ext = settings.live_format or "ts"
+            ext = container or settings.live_format or "ts"
             raw_name = f"[{streamer_name or self._channel_id}] {ts_str} {title or 'live'}"
             filename = self._clean_filename(raw_name) + f".{ext}"
+        output_file = Path(output_dir or settings.download_dir) / filename
 
-        output_file = save_dir / filename
-        self._output_path = str(output_file)
-
-        # ── Phase 1: yt-dlp로 스트림 URL + HTTP 헤더 추출 ──
-        # 로그인 쿠키는 실패했을 때만 쓴다. 지금 되는 녹화는 그대로 두고,
-        # 로그인 전용 라이브만 한 번 더 시도한다. yt-dlp가 로그인 요구를 여러 문구로
-        # 알려서 문구로 가려내지 않고 추출 실패면 모두 다시 시도한다.
-        use_stream_cookies = False
         try:
-            streams = await self._extract_streams(page_url, quality, cookie_str)
+            # 저장 폴더와 ffmpeg는 주소를 추출하기 전에 확인한다. 추출은 10초 넘게 걸릴 수 있다.
+            output_file.parent.mkdir(parents=True, exist_ok=True)
+            ffmpeg_path = settings.resolve_ffmpeg_path()
+
+            # ── Phase 1: yt-dlp로 스트림 URL + HTTP 헤더 추출 ──
+            streams, use_stream_cookies = await self._resolve_streams(
+                page_url, quality, cookie_str, fallback_cookie_file
+            )
+
+            # ── Phase 2: ffmpeg으로 직접 녹화 ──
+            output_file = self._reserve_output(output_file)
+            self._output_path = str(output_file)
+            cmd = self._build_ffmpeg_command(
+                ffmpeg_path, streams, use_stream_cookies, output_file
+            )
+            logger.info(
+                f"[{self._channel_id}] ffmpeg 라이브 녹화 시작 (quality={quality}): {output_file}"
+            )
+            logger.debug(f"[{self._channel_id}] ffmpeg CMD: {self._loggable(cmd)}")
+            await self._launch(cmd)
+            return self._output_path
+        except Exception:
+            # 어느 단계에서 실패하든 ERROR로 남겨야 감시 루프가 다시 시도한다.
+            self._state = RecordingState.ERROR
+            raise
+        finally:
+            # 준비 중에 취소된 경우까지 포함해, 녹화로 이어지지 않으면 선점한 빈 파일을 치운다.
+            if self._state != RecordingState.RECORDING:
+                self._discard_empty_output()
+
+    async def _resolve_streams(
+        self,
+        page_url: str,
+        quality: str,
+        cookie_str: Optional[str],
+        fallback_cookie_file: Optional[str],
+    ) -> tuple[list[_StreamInput], bool]:
+        """스트림을 추출한다. 두 번째 값은 로그인 쿠키로 추출했는지 여부다.
+
+        로그인 쿠키는 실패했을 때만 쓴다. 지금 되는 녹화는 그대로 두고,
+        로그인 전용 라이브만 한 번 더 시도한다. yt-dlp가 로그인 요구를 여러 문구로
+        알려서 문구로 가려내지 않고 추출 실패면 모두 다시 시도한다.
+        """
+        try:
+            return await self._extract_streams(page_url, quality, cookie_str), False
         except Exception as e:
             if not fallback_cookie_file:
-                self._state = RecordingState.ERROR
                 raise
             logger.warning(
                 f"[{self._channel_id}] 쿠키 없이 URL 추출 실패, 로그인 쿠키로 다시 시도: {e}"
             )
-            try:
-                streams = await self._extract_streams(
-                    page_url, quality, None, cookie_file=fallback_cookie_file
-                )
-                use_stream_cookies = True
-            except Exception:
-                self._state = RecordingState.ERROR
-                raise
+        return (
+            await self._extract_streams(page_url, quality, None, cookie_file=fallback_cookie_file),
+            True,
+        )
 
-        # ── Phase 2: ffmpeg으로 직접 녹화 ──
-        ffmpeg_path = settings.resolve_ffmpeg_path()
-
+    def _build_ffmpeg_command(
+        self,
+        ffmpeg_path: str,
+        streams: list[_StreamInput],
+        use_stream_cookies: bool,
+        output_file: Path,
+    ) -> list[str]:
+        """ffmpeg 녹화 명령을 만든다."""
         cmd = [ffmpeg_path, "-hide_banner", "-loglevel", "error"]
 
         # HLS URL에 Akamai 인증 토큰이 이미 포함됨 (hdntl=...~hmac=...)
@@ -186,6 +266,7 @@ class YtdlpLivePipeline:
         for stream in streams:
             if use_extension_picky:
                 cmd += ["-extension_picky", "0"]
+            cmd += ["-rw_timeout", str(self._READ_TIMEOUT_US)]
             # yt-dlp가 추출한 HTTP 헤더를 ffmpeg에 전달 (TwitCasting/YouTube 등 헤더 필요 플랫폼)
             # Chzzk는 HLS URL에 Akamai 토큰이 내장되어 있어 헤더 불필요 → http_headers가 비어 있음
             if stream.http_headers:
@@ -217,36 +298,76 @@ class YtdlpLivePipeline:
             for idx, stream in enumerate(streams):
                 cmd += ["-map", f"{idx}:{stream.manifest_stream_number}"]
 
-        # 라이브 HLS → MPEG-TS 출력 강제 (yt-dlp FFmpegFD와 동일)
-        cmd += ["-f", "mpegts"]
+        # 내용을 확장자와 같은 형식으로 저장한다. 모르는 확장자는 가장 튼튼한 MPEG-TS로 쓴다.
+        container = output_file.suffix.lstrip(".").lower()
+        if container == "mp4" and self._has_aac_audio(streams):
+            # MPEG-TS 조각의 AAC를 조각 MP4에 그대로 담으면 ffmpeg가 첫 패킷에서 멈춘다.
+            cmd += ["-bsf:a", "aac_adtstoasc"]
+        cmd += self._CONTAINER_ARGS.get(container, self._CONTAINER_ARGS["ts"])
 
         cmd += ["-y", str(output_file)]
+        return cmd
 
-        logger.info(
-            f"[{self._channel_id}] ffmpeg 라이브 녹화 시작 (quality={quality}): {output_file}"
+    @staticmethod
+    def _has_aac_audio(streams: list[_StreamInput]) -> bool:
+        """음성이 AAC인지. 코덱을 알 수 없으면 yt-dlp와 같이 AAC로 본다."""
+        codecs = [s.acodec for s in streams if s.acodec != "none"]
+        return all(not c or c.split(".")[0] in ("aac", "mp4a") for c in codecs)
+
+    @staticmethod
+    def _loggable(cmd: list[str]) -> str:
+        """로그에 남길 명령줄. 로그인 쿠키는 가린다."""
+        return " ".join(
+            "***" if i and cmd[i - 1] == "-cookies" else arg for i, arg in enumerate(cmd)
         )
-        logger.debug(f"[{self._channel_id}] ffmpeg CMD: {' '.join(cmd)}")
 
+    @staticmethod
+    def _reserve_output(path: Path) -> Path:
+        """다른 녹화와 겹치지 않는 경로를 골라 빈 파일로 선점한다.
+
+        파일명은 분 단위라 같은 분에 다시 시작하거나, 같은 제목의 방송을 두 플랫폼에서
+        동시에 녹화하면 이름이 같아진다. ffmpeg는 묻지 않고 덮어쓰므로 앞 녹화가 사라진다.
+        """
+        candidate = path
+        number = 1
+        while True:
+            try:
+                candidate.touch(exist_ok=False)
+                return candidate
+            except FileExistsError:
+                number += 1
+                candidate = path.with_name(f"{path.stem} ({number}){path.suffix}")
+
+    def _discard_empty_output(self) -> None:
+        """아무것도 받지 못한 빈 파일을 지운다."""
+        if not self._output_path:
+            return
+        path = Path(self._output_path)
+        try:
+            if path.stat().st_size == 0:
+                path.unlink()
+                self._output_path = None
+        except OSError:
+            pass
+
+    async def _launch(self, cmd: list[str]) -> None:
+        """ffmpeg를 띄우고 종료 감시와 통계 갱신을 시작한다."""
         try:
             self._process = await asyncio.create_subprocess_exec(
                 *cmd,
                 stdin=asyncio.subprocess.PIPE,   # 종료 시 'q' 전송용
-                stdout=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.DEVNULL,
                 stderr=asyncio.subprocess.PIPE,
+                **SPAWN_OPTIONS,
             )
-            self._state = RecordingState.RECORDING
-            self._start_time = datetime.now()
-            asyncio.create_task(self._watch_process())
-            asyncio.create_task(self._update_statistics_loop())
-            return self._output_path
-
         except FileNotFoundError:
-            self._state = RecordingState.ERROR
-            raise FileNotFoundError(f"FFmpeg를 찾을 수 없습니다: {ffmpeg_path}")
-        except Exception as e:
-            self._state = RecordingState.ERROR
-            logger.error(f"[{self._channel_id}] ffmpeg 시작 실패: {e}")
-            raise
+            raise FileNotFoundError(f"FFmpeg를 찾을 수 없습니다: {cmd[0]}")
+        self._state = RecordingState.RECORDING
+        self._start_time = datetime.now()
+        self._background = [
+            asyncio.create_task(self._watch_process()),
+            asyncio.create_task(self._update_statistics_loop()),
+        ]
 
     async def _extract_streams(
         self,
@@ -283,12 +404,11 @@ class YtdlpLivePipeline:
         logger.debug(f"[{self._channel_id}] yt-dlp URL 추출 CMD: {' '.join(cmd)}")
 
         try:
-            proc = await asyncio.create_subprocess_exec(
-                *cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
+            code, stdout, stderr = await run_captured(*cmd, timeout=self._EXTRACT_TIMEOUT)
+        except asyncio.TimeoutError:
+            raise RuntimeError(
+                f"yt-dlp가 {self._EXTRACT_TIMEOUT:.0f}초 안에 방송 주소를 찾지 못했습니다."
             )
-            stdout, stderr = await proc.communicate()
         finally:
             if cookie_file_path:
                 try:
@@ -296,11 +416,10 @@ class YtdlpLivePipeline:
                 except Exception:
                     pass
 
-        if proc.returncode != 0:
-            err = stderr.decode(errors="replace").strip()
-            raise RuntimeError(f"yt-dlp URL 추출 실패 (code={proc.returncode}): {err[-300:]}")
+        if code != 0:
+            raise RuntimeError(f"yt-dlp URL 추출 실패 (code={code}): {stderr.strip()[-300:]}")
 
-        info = _json.loads(stdout.decode())
+        info = _json.loads(stdout)
 
         top_headers: dict[str, str] = info.get("http_headers") or {}
         top_cookies: Optional[str] = info.get("cookies")
@@ -319,6 +438,7 @@ class YtdlpLivePipeline:
                     cookies=fmt_info.get("cookies") or top_cookies,
                     manifest_stream_number=fmt_info.get("manifest_stream_number") or 0,
                     protocol=fmt_info.get("protocol"),
+                    acodec=fmt_info.get("acodec"),
                 )
             )
 
@@ -332,6 +452,7 @@ class YtdlpLivePipeline:
                         cookies=top_cookies,
                         manifest_stream_number=info.get("manifest_stream_number") or 0,
                         protocol=info.get("protocol"),
+                        acodec=info.get("acodec"),
                     )
                 )
 
@@ -365,108 +486,121 @@ class YtdlpLivePipeline:
         )
 
     async def stop_recording(self) -> None:
-        """ffmpeg 프로세스를 정상 종료한다."""
+        """ffmpeg에 정상 종료를 요청하고 파일이 닫힐 때까지 기다린다."""
         proc = self._process
-        if proc is None or self._state not in (RecordingState.RECORDING, RecordingState.ERROR):
+        if proc is None or self._state not in (RecordingState.RECORDING, RecordingState.STOPPING):
             logger.warning(f"[{self._channel_id}] 녹화 중이 아닙니다.")
             return
 
-        self._intentional_stop = True
-        self._state = RecordingState.STOPPING
-        logger.info(f"[{self._channel_id}] ffmpeg 녹화 종료 요청...")
+        if self._state == RecordingState.RECORDING:
+            self._state = RecordingState.STOPPING
+            logger.info(f"[{self._channel_id}] ffmpeg 녹화 종료 요청...")
+            self._request_quit(proc)
+        await self._finish_or_kill(proc)
 
-        if proc.returncode is None:
-            try:
-                # Windows: stdin에 'q' 전송으로 ffmpeg 정상 종료
-                stdin = proc.stdin
-                if stdin is not None and not stdin.is_closing():
-                    try:
-                        stdin.write(b"q")
-                        await stdin.drain()
-                    except (BrokenPipeError, ConnectionResetError, OSError):
-                        pass
-                    try:
-                        stdin.close()
-                    except Exception:
-                        pass
-                else:
-                    proc.terminate()
+    async def wait_finished(self) -> None:
+        """녹화가 어떤 이유로든 끝날 때까지 기다린다."""
+        await self._finished.wait()
 
-                await asyncio.wait_for(proc.wait(), timeout=10.0)
-                logger.info(
-                    f"[{self._channel_id}] 녹화 완료. "
-                    f"경과 시간: {self.duration_seconds:.0f}초, "
-                    f"파일: {self._output_path}"
-                )
-            except asyncio.TimeoutError:
-                logger.warning(f"[{self._channel_id}] ffmpeg 종료 타임아웃. 강제 종료합니다.")
-                proc.kill()
-                await proc.wait()
+    @staticmethod
+    def _request_quit(proc: asyncio.subprocess.Process) -> None:
+        """ffmpeg에 'q'를 보내 파일을 마무리하고 끝내게 한다."""
+        stdin = proc.stdin
+        try:
+            if stdin is None or stdin.is_closing():
+                proc.terminate()
+                return
+            stdin.write(b"q")
+            stdin.close()
+        except OSError:
+            # 이미 끝난 프로세스다. 뒤처리는 _watch_process가 한다.
+            pass
 
-        self._state = RecordingState.COMPLETED
-        self._process = None
+    async def _finish_or_kill(self, proc: asyncio.subprocess.Process) -> None:
+        """종료를 기다리다가 제한 시간이 지나면 강제로 끝낸다."""
+        try:
+            await asyncio.wait_for(self._finished.wait(), timeout=self._STOP_TIMEOUT)
+            return
+        except asyncio.TimeoutError:
+            logger.warning(f"[{self._channel_id}] ffmpeg 종료 타임아웃. 강제 종료합니다.")
+        await kill_tree(proc)
+        try:
+            await asyncio.wait_for(self._finished.wait(), timeout=self._STOP_TIMEOUT)
+        except asyncio.TimeoutError:
+            # 운영체제가 종료를 알려주지 않아도 중지 요청이 영원히 매달리면 안 된다.
+            self._finish(RecordingState.COMPLETED)
 
     async def _watch_process(self) -> None:
-        """ffmpeg 프로세스의 종료를 감시한다."""
+        """ffmpeg가 끝나기를 기다렸다가 결과를 정한다.
+
+        스스로 끝난 경우와 중지를 요청한 경우가 모두 여기를 지난다.
+        """
         proc = self._process
         if proc is None:
             return
 
+        stderr_task = asyncio.create_task(drain(proc.stderr))
         return_code = await proc.wait()
+        await asyncio.wait({stderr_task}, timeout=2.0)
 
-        if self._state == RecordingState.RECORDING:
-            if return_code != 0 and not self._intentional_stop:
-                stderr_data = b""
-                if proc.stderr:
-                    stderr_data = await proc.stderr.read()
-                err_text = stderr_data.decode(errors="replace")
-                logger.error(
-                    f"[{self._channel_id}] ffmpeg 비정상 종료 (code={return_code}): "
-                    f"{err_text[-2000:]}"
-                )
-                self._state = RecordingState.ERROR
-            else:
-                self._state = RecordingState.COMPLETED
-                logger.info(f"[{self._channel_id}] ffmpeg 프로세스 정상 종료.")
+        if self._state == RecordingState.STOPPING:
+            final = RecordingState.COMPLETED
+        elif return_code != 0 or self._stalled:
+            err_text = stderr_task.result() if stderr_task.done() else ""
+            logger.error(
+                f"[{self._channel_id}] ffmpeg 비정상 종료 (code={return_code}): {err_text[-2000:]}"
+            )
+            self._failure = (
+                "오랫동안 받은 데이터가 없습니다."
+                if self._stalled
+                else describe_output(err_text) or f"ffmpeg가 오류로 끝났습니다 (코드 {return_code})."
+            )
+            final = RecordingState.ERROR
+        else:
+            final = RecordingState.COMPLETED
+        self._finish(final)
+
+    def _finish(self, state: RecordingState) -> None:
+        """끝난 상태를 확정하고 기다리던 쪽에 알린다."""
+        if self._finished.is_set():
+            return
+        self._update_statistics()  # 마지막으로 쓴 부분까지 크기에 반영한다.
+        self._meter.stop()
+        self._end_time = datetime.now()
+        self._state = state
+        self._process = None
+        self._discard_empty_output()
+        self._finished.set()
+        logger.info(
+            f"[{self._channel_id}] 녹화 종료 ({state.value}). "
+            f"경과 시간: {self.duration_seconds:.0f}초, 파일: {self._output_path}"
+        )
 
     def _update_statistics(self) -> None:
-        """파일 크기 기반 통계를 업데이트한다."""
+        """저장 중인 파일의 크기를 통계에 반영한다."""
         if not self._output_path:
             return
-        output_file = Path(self._output_path)
-        if not output_file.exists():
-            return
         try:
-            current_size = output_file.stat().st_size
-            self._file_size_bytes = current_size
-            now = datetime.now()
-            if self._last_check_time is not None:
-                elapsed = (now - self._last_check_time).total_seconds()
-                if elapsed > 0:
-                    size_diff = current_size - self._last_size
-                    if size_diff > 0:
-                        self._download_speed = (size_diff / elapsed) / (1024 * 1024)
-                        self._bitrate = (size_diff * 8 / elapsed) / 1000
-            self._last_size = current_size
-            self._last_check_time = now
-        except Exception as e:
-            logger.error(f"[{self._channel_id}] 통계 업데이트 실패: {e}")
+            self._meter.update(Path(self._output_path).stat().st_size)
+        except OSError as e:
+            logger.debug(f"[{self._channel_id}] 파일 크기 확인 실패: {e}")
 
     async def _update_statistics_loop(self) -> None:
-        """녹화 중 통계를 주기적으로 업데이트한다."""
-        try:
-            for _ in range(10):
-                if self._output_path and Path(self._output_path).exists():
-                    break
-                await asyncio.sleep(1.0)
-
-            while self._state == RecordingState.RECORDING:
-                self._update_statistics()
-                await asyncio.sleep(2.0)
-        except asyncio.CancelledError:
-            pass
-        except Exception as e:
-            logger.error(f"[{self._channel_id}] 통계 루프 오류: {e}")
+        """녹화 중 통계를 갱신하고, 오래 멈춘 녹화를 끝내 다시 시작되게 한다."""
+        while self._state == RecordingState.RECORDING:
+            self._update_statistics()
+            if self._meter.idle_ticks >= self._STALL_TICKS:
+                proc = self._process
+                if proc is None:
+                    return
+                logger.error(
+                    f"[{self._channel_id}] 오랫동안 받은 데이터가 없어 녹화를 끊고 다시 시작합니다."
+                )
+                self._stalled = True
+                self._request_quit(proc)
+                await self._finish_or_kill(proc)
+                return
+            await asyncio.sleep(self._STATS_INTERVAL)
 
     def get_status(self) -> dict:
         """현재 녹화 상태를 딕셔너리로 반환 (FFmpegPipeline과 동일 구조)."""
@@ -479,9 +613,9 @@ class YtdlpLivePipeline:
             "output_file": self._output_path,  # conductor의 legacy 접근자 호환
             "duration_seconds": round(float(self.duration_seconds), 1),
             "start_time": start.isoformat() if start is not None else None,
-            "file_size_bytes": self._file_size_bytes,
-            "download_speed": round(self._download_speed, 2),
-            "bitrate": round(self._bitrate, 1),
+            "file_size_bytes": self.file_size_bytes,
+            "download_speed": round(self.download_speed, 2),
+            "bitrate": round(self.bitrate, 1),
         }
 
     @staticmethod

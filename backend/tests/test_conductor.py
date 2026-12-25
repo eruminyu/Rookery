@@ -3,10 +3,13 @@ test_conductor.py
 채널 등록/제거, 자동녹화 토글, persistence 저장/로드, get_all_status() 응답 형식 테스트
 """
 
+import asyncio
+
 import pytest
 from unittest.mock import Mock, patch
 from app.engine.conductor import Conductor, ChannelTask
 from app.engine.base import Platform
+from app.engine.pipeline import RecordingState
 
 
 class TestChannelTask:
@@ -343,8 +346,15 @@ class TestTwitcastingRecordingCookie:
         seen = []
 
         class FakePipeline:
+            state = RecordingState.RECORDING
+            died_without_data = False
+            failure = None
+
             def __init__(self, channel_id):
                 self.channel_id = channel_id
+
+            async def wait_finished(self):
+                await asyncio.Event().wait()  # 테스트가 끝날 때까지 녹화 중이다.
 
             async def start_recording(self, **kwargs):
                 lent = kwargs.get("fallback_cookie_file")
@@ -419,8 +429,15 @@ class TestPlatformRecordingCookieIsolation:
         seen = []
 
         class FakePipeline:
+            state = RecordingState.RECORDING
+            died_without_data = False
+            failure = None
+
             def __init__(self, channel_id):
                 self.channel_id = channel_id
+
+            async def wait_finished(self):
+                await asyncio.Event().wait()  # 테스트가 끝날 때까지 녹화 중이다.
 
             async def start_recording(self, **kwargs):
                 lent = kwargs.get("fallback_cookie_file")

@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Optional
 
 from app.core.config import get_settings
+from app.core.errors import describe_error
 from app.core.logger import logger
 from app.engine.auth import AuthManager
 from app.engine.base import Platform
@@ -52,6 +53,16 @@ class Conductor:
     _COOKIE_CHECK_INTERVAL = 86400
     # X Spaces 폴링 주기 (초) — 레이트 리밋 방어를 위해 5분 간격
     _X_SPACES_POLL_INTERVAL = 300
+    # 방송을 처음 감지한 뒤 CDN이 스트림을 준비할 때까지 기다리는 시간 (초)
+    _CDN_READY_DELAY = 5
+    # 끊긴 녹화를 다시 시작하기 전에 두는 간격 (초)
+    _RETRY_DELAY = 5
+    # 다음 확인을 기다리는 동안 감시 주기 설정이 바뀌었는지 다시 읽는 간격 (초)
+    _INTERVAL_RECHECK = 5
+    # 이만큼(초) 데이터가 들어온 녹화는 정상으로 보고 재시도 횟수를 처음부터 다시 센다
+    _HEALTHY_RECORDING_SECONDS = 60
+    # 수동 녹화를 시작한 뒤 첫 데이터가 들어오는지 지켜보는 시간 (초)
+    _CONFIRM_TIMEOUT = 15
 
     def __init__(
         self,
@@ -271,27 +282,27 @@ class Conductor:
             logger.info(f"전체 채널 즉시 스캔 요청 ({len(self._scan_events)}개)")
 
     async def remove_channel(self, composite_key: str) -> None:
-        """채널을 감시 목록에서 제거한다."""
-        task = self._channels.pop(composite_key, None)
+        """채널을 감시 목록에서 제거한다. 녹화 중이면 먼저 끝낸다."""
+        task = self._channels.get(composite_key)
         if task is None:
             logger.warning(f"채널 '{composite_key}'을(를) 찾을 수 없습니다.")
             return
 
-        # 녹화 중이면 파이프라인 정지
-        pipe = task.pipeline
-        if pipe is not None and pipe.state in (RecordingState.RECORDING, RecordingState.ERROR):
-            logger.info(f"[{composite_key}] 채널 제거 전 녹화 정지 중...")
-            await self._stop_recording(composite_key)
-
-        # X Spaces 녹화 프로세스 종료
-        if task.spaces_process is not None:
-            await self._stop_spaces_recording(composite_key)
-
-        # 감시 태스크 취소
+        # 감시부터 멈춘다. 녹화를 정리하는 사이에 새 녹화를 시작할 수 있다.
         mt = task.monitor_task
         if mt is not None and not mt.done():
             mt.cancel()
 
+        # 녹화가 끝난 뒤에 목록에서 뺀다. 먼저 빼면 중지 함수가 채널을 찾지 못해
+        # ffmpeg만 남고, 화면에서도 멈출 방법이 없어진다.
+        try:
+            await self._stop_recording(composite_key)
+        except Exception as e:
+            logger.error(f"[{composite_key}] 채널 제거 전 녹화 중지 실패: {e}")
+
+        if self._channels.get(composite_key) is not task:
+            return  # 기다리는 동안 다른 요청이 먼저 제거했다.
+        self._channels.pop(composite_key)
         self._scan_events.pop(composite_key, None)
         logger.info(f"채널 제거: {composite_key}")
         self._channel_repo.delete(composite_key)
@@ -327,10 +338,15 @@ class Conductor:
         # ── 1단계: 모든 monitor task를 먼저 취소 ─────────────────
         # retry sleep 중이거나 _start_recording 대기 중인 task가
         # 새 녹화를 시작하지 못하도록 recording stop보다 먼저 처리한다.
+        monitors: set[asyncio.Task] = set()
         for task in self._channels.values():
             mt = task.monitor_task
             if mt is not None and not mt.done():
                 mt.cancel()
+                monitors.add(mt)
+        if monitors:
+            # 상태를 조회하던 yt-dlp를 끝내는 데 잠깐 걸린다.
+            await asyncio.wait(monitors, timeout=5.0)
 
         if self._cookie_check_task is not None and not self._cookie_check_task.done():
             self._cookie_check_task.cancel()
@@ -338,25 +354,36 @@ class Conductor:
         if self._stats_broadcast_task is not None and not self._stats_broadcast_task.done():
             self._stats_broadcast_task.cancel()
 
-        # ── 2단계: 실행 중인 녹화 및 Spaces 프로세스 중지 ────────
-        for composite_key, task in self._channels.items():
-            pipe = task.pipeline
-            if pipe is not None and pipe.state == RecordingState.RECORDING:
-                await self._stop_recording(composite_key)
+        # ── 2단계: 준비 중이거나 실행 중인 녹화 중지 ─────────────
+        # 하나를 끝내는 데 10초까지 걸릴 수 있어 한꺼번에 처리한다.
+        await self._stop_many(
+            [
+                key
+                for key, task in self._channels.items()
+                if task.is_starting or task.is_recording or task.pipeline or task.chat_archiver
+            ]
+        )
 
-            if task.spaces_process is not None:
-                await self._stop_spaces_recording(composite_key)
+        # 감시를 다시 켰을 때 진행 중인 방송을 '시작'으로 감지해 이어서 녹화하게 한다.
+        for task in self._channels.values():
+            task.is_live = False
 
         logger.info("Conductor 종료 완료.")
+
+    async def _stop_many(self, composite_keys: list[str]) -> None:
+        """여러 채널의 녹화를 동시에 중지한다. 하나가 실패해도 나머지는 끝까지 중지한다."""
+        results = await asyncio.gather(
+            *(self._stop_recording(key) for key in composite_keys), return_exceptions=True
+        )
+        for key, result in zip(composite_keys, results):
+            if isinstance(result, Exception):
+                logger.error(f"[{key}] 녹화 중지 실패: {result}")
 
     async def _stats_broadcast_loop(self) -> None:
         """녹화 중인 채널이 있을 때 2초마다 통계를 SSE로 브로드캐스트한다."""
         while self._running:
             await asyncio.sleep(2.0)
-            any_recording = any(
-                t.pipeline is not None and t.pipeline.state == RecordingState.RECORDING
-                for t in self._channels.values()
-            )
+            any_recording = any(t.is_recording for t in self._channels.values())
             if any_recording and self._events.subscriber_count:
                 self._broadcast_status()
 
@@ -481,10 +508,13 @@ class Conductor:
         except Exception as e:
             logger.error(f"[{composite_key}] capture_space 조회 실패: {e}")
             return {"captured": False, "m3u8_url": None, "is_live": False,
-                    "title": None, "channel_name": None, "error": str(e)}
+                    "title": None, "channel_name": None, "error": describe_error(e)}
 
         # 상태 업데이트
-        task.is_live = status["is_live"]
+        # is_live는 감시 루프만 바꾼다. 여기서 먼저 바꾸면 루프가 시작과 종료를 놓쳐
+        # 자동 녹화가 시작되지 않거나 끝난 Space가 정리되지 않는다. 대신 루프를 바로 깨운다.
+        if status["is_live"] != task.is_live:
+            self.trigger_scan_now(composite_key)
         task.channel_name = status.get("channel_name")
         task.title = status.get("title")
         task._current_space_id = status.get("space_id")
@@ -592,13 +622,22 @@ class Conductor:
     def _apply_status(task: ChannelTask, status: dict) -> None:
         """조회한 라이브 상태를 채널에 반영한다."""
         task.is_live = status["is_live"]
-        task.last_error = None
+        # 조회 오류는 풀렸지만 녹화 오류는 남아 있을 수 있다.
+        task.last_error = task.record_error
         task.channel_name = status.get("channel_name")
         task.title = status.get("title")
         task.category = status.get("category")
         task.viewer_count = status.get("viewer_count", 0)
         task.thumbnail_url = status.get("thumbnail_url")
         task.profile_image_url = status.get("profile_image_url")
+
+    @staticmethod
+    def _visible_state(task: ChannelTask) -> tuple:
+        """화면에 보이는 채널 정보. 바뀌었을 때만 다시 보내려고 비교한다."""
+        return (
+            task.is_live, task.last_error, task.channel_name, task.title, task.category,
+            task.viewer_count, task.thumbnail_url, task.profile_image_url,
+        )
 
     def _capture_space_master_url(
         self, composite_key: str, task: ChannelTask, status: dict
@@ -668,17 +707,15 @@ class Conductor:
         except Exception as e:
             logger.error(f"[{composite_key}] 라이브 감지 기록 실패: {e}")
 
-    async def _handle_live_started(
-        self, composite_key: str, task: ChannelTask, retry_count: int
-    ) -> int:
-        """방송 시작을 알리고, 자동 녹화가 켜져 있으면 녹화를 시작한다.
-
-        새 방송이 시작됐으므로 재시도 횟수는 0부터 다시 센다.
-        """
+    async def _handle_live_started(self, composite_key: str, task: ChannelTask) -> None:
+        """방송 시작을 알리고, 자동 녹화가 켜져 있으면 녹화를 시작한다."""
         logger.info(
             f"[{composite_key}] 🔴 방송 시작 감지! "
             f"스트리머: {task.channel_name}, 제목: {task.title}"
         )
+        # 새 방송이므로 지난 방송의 오류 표시와 재시도 횟수를 이어받지 않는다.
+        task.clear_record_error()
+        task.retry_count = 0
         # 감지 즉시 알림 — 녹화 준비(CDN 대기 5초 + yt-dlp 기동)를
         # 기다리지 않는다. 녹화 결과는 별도 알림으로 이어진다.
         # X Spaces는 master URL 캡처 알림이 이 역할을 대신한다.
@@ -704,8 +741,6 @@ class Conductor:
                 channel_name=task.channel_name,
                 title=task.title,
             )
-            return 0
-        return retry_count
 
     async def _handle_live_ended(self, composite_key: str, task: ChannelTask) -> None:
         """방송 종료를 처리한다."""
@@ -716,53 +751,83 @@ class Conductor:
             self._save_capture_state(composite_key)
             self._broadcast_status()
             logger.info(f"[{composite_key}] 🎙️ Space 종료 — master URL 초기화 완료.")
+        # 녹화를 포기한 방송이었다면, 나중에 화면을 보는 사람도 알 수 있게 오류를 남긴다.
+        if not task.recording_gave_up:
+            task.clear_record_error()
         await self._stop_recording(composite_key)
 
-    async def _retry_stalled_recording(
-        self, composite_key: str, task: ChannelTask, retry_count: int, max_retries: int
-    ) -> int:
-        """방송은 켜져 있는데 녹화가 멈춘 경우 다시 시작한다. 새 재시도 횟수를 돌려준다."""
-        pipe = task.pipeline
-        if pipe is None or pipe.state not in (RecordingState.ERROR, RecordingState.COMPLETED):
-            return retry_count
+    async def _retry_stalled_recording(self, composite_key: str, task: ChannelTask) -> None:
+        """방송은 켜져 있는데 녹화가 멈춘 경우 다시 시작한다."""
+        if task.is_starting or task.is_recording or not task.recording_broke_off:
+            return
 
-        if retry_count < max_retries:
-            retry_count += 1
+        # 한동안 잘 되던 녹화가 끊긴 것이면 새로 생긴 문제다. 횟수를 이어서 세면
+        # 긴 방송에서 가끔 끊기는 것만으로 한도를 다 써서 녹화를 포기하게 된다.
+        if task.recorded_seconds >= self._HEALTHY_RECORDING_SECONDS:
+            task.retry_count = 0
+
+        max_retries = get_settings().max_record_retries
+        if task.retry_count < max_retries:
+            task.retry_count += 1
             logger.warning(
                 f"[{composite_key}] 녹화 중단 감지. "
-                f"자동 재녹화 시도 ({retry_count}/{max_retries})..."
+                f"자동 재녹화 시도 ({task.retry_count}/{max_retries})..."
             )
-            await asyncio.sleep(5)
-            # 대기하는 동안 종료 신호가 왔으면 새 녹화를 띄우지 않는다.
-            if not self._running:
-                return retry_count
+            await asyncio.sleep(self._RETRY_DELAY)
+            # 기다리는 동안 앱이 종료되거나 사용자가 녹화를 중지했으면 새 녹화를 띄우지 않는다.
+            if not self._running or not task.auto_record or not task.recording_broke_off:
+                return
             await self._start_recording(
                 composite_key,
                 channel_name=task.channel_name,
                 title=task.title,
                 is_retry=True,
             )
-        elif retry_count == max_retries:
+        elif max_retries and task.retry_count == max_retries:
             # 한 번만 알리고 더는 시도하지 않도록 카운트를 한 칸 더 올린다.
-            retry_count += 1
-            task.last_error = "최대 재시도 횟수 초과로 녹화 중단됨"
+            task.retry_count += 1
+            reason = task.record_error
+            task.fail_recording("최대 재시도 횟수 초과로 녹화 중단됨")
+            task.recording_gave_up = True
             logger.error(
                 f"[{composite_key}] 최대 재시도 횟수 초과. "
                 f"녹화 시작 버튼으로 수동 재시작하세요."
             )
-        return retry_count
+            self._notify(
+                NotificationKind.RECORDING_FAILED,
+                title="❌ 녹화 중단",
+                description=(
+                    f"채널: **{task.display_name}**\n"
+                    f"방송은 이어지고 있지만 {max_retries}번 다시 시도해도 녹화되지 않아 멈췄습니다.\n"
+                    "대시보드의 녹화 버튼으로 다시 시작할 수 있습니다."
+                ),
+                color="red",
+                fields={"마지막 오류": reason} if reason else None,
+            )
+            self._broadcast_status()
 
-    async def _wait_for_next_scan(self, composite_key: str, interval: float) -> None:
-        """다음 확인까지 기다린다. 즉시 스캔 요청이 오면 기다리지 않고 깨어난다."""
+    async def _wait_for_next_scan(self, composite_key: str) -> None:
+        """다음 확인까지 기다린다. 즉시 스캔 요청이 오면 기다리지 않고 깨어난다.
+
+        짧게 나눠 기다리면서 주기를 다시 읽는다. 설정에서 주기를 줄였을 때
+        이미 시작한 긴 대기가 끝날 때까지 기다리지 않는다.
+        """
         scan_event = self._scan_events.get(composite_key)
         if scan_event is None:
-            await asyncio.sleep(interval)
+            await asyncio.sleep(self._poll_interval_for(self._channels.get(composite_key)))
             return
-        scan_event.clear()
-        try:
-            await asyncio.wait_for(scan_event.wait(), timeout=float(interval))
-        except asyncio.TimeoutError:
-            pass
+        waited = 0.0
+        while self._running:
+            remaining = self._poll_interval_for(self._channels.get(composite_key)) - waited
+            if remaining <= 0:
+                return
+            step = min(remaining, self._INTERVAL_RECHECK)
+            try:
+                await asyncio.wait_for(scan_event.wait(), timeout=step)
+                scan_event.clear()
+                return
+            except asyncio.TimeoutError:
+                waited += step
 
     async def _monitor_channel(self, composite_key: str) -> None:
         """단일 채널의 라이브 상태를 주기적으로 확인한다.
@@ -771,13 +836,9 @@ class Conductor:
         상태 변화에 따른 처리, 다음 차례까지 대기. 각 처리는 아래 메서드로 나눠 두었고
         여기서는 어떤 조건에 무엇이 일어나는지만 읽히게 한다.
         """
-        settings = get_settings()
         task = self._channels.get(composite_key)
-        interval = self._poll_interval_for(task)
-        retry_count = 0
-        max_retries = settings.max_record_retries
 
-        logger.info(f"[{composite_key}] 감시 시작 (주기: {interval}초)")
+        logger.info(f"[{composite_key}] 감시 시작 (주기: {self._poll_interval_for(task)}초)")
 
         while self._running:
             try:
@@ -789,6 +850,7 @@ class Conductor:
                 status = await engine.check_live_status(task.channel_id)
 
                 was_live = task.is_live
+                before = self._visible_state(task)
                 self._apply_status(task, status)
 
                 if task.platform == Platform.X_SPACES:
@@ -797,16 +859,17 @@ class Conductor:
                 if status["is_live"]:
                     self._record_live_detection(composite_key)
 
+                # 아래 처리는 녹화 준비까지 기다리므로 오래 걸린다. 화면부터 갱신한다.
+                if self._visible_state(task) != before:
+                    self._broadcast_status()
+
                 # ── 방송 시작 감지 ──
                 if status["is_live"] and not was_live:
-                    retry_count = await self._handle_live_started(
-                        composite_key, task, retry_count
-                    )
+                    await self._handle_live_started(composite_key, task)
 
                 # ── 방송 종료 감지 ──
                 elif not status["is_live"] and was_live:
                     await self._handle_live_ended(composite_key, task)
-                    retry_count = 0
 
                 # ── 채팅 아카이빙 동적 시작 (녹화 도중 설정을 켠 경우) ──
                 elif (
@@ -817,21 +880,22 @@ class Conductor:
                 ):
                     await self._start_chat_archiver(composite_key, task, reason="동적 시작")
 
-                # ── 녹화 오류 시 자동 재시작 (Chzzk/TwitCasting 전용) ──
-                elif status["is_live"] and task.auto_record and task.platform != Platform.X_SPACES:
-                    retry_count = await self._retry_stalled_recording(
-                        composite_key, task, retry_count, max_retries
-                    )
-                    if not self._running:
-                        break
+                # ── 녹화가 끊겼으면 자동 재시작 ──
+                elif status["is_live"] and task.auto_record:
+                    await self._retry_stalled_recording(composite_key, task)
 
             except asyncio.CancelledError:
                 break
             except BaseException as e:
-                task.last_error = f"감시 오류: {str(e)}"
-                logger.error(f"[{composite_key}] 감시 오류: {e}", exc_info=e)
+                message = f"감시 오류: {describe_error(e)}"
+                # 서버 장애처럼 같은 오류가 이어질 때 확인할 때마다 긴 기록을 남기지 않는다.
+                repeated = task.last_error == message
+                task.last_error = message
+                logger.error(f"[{composite_key}] {message}", exc_info=None if repeated else e)
+                if not repeated:
+                    self._broadcast_status()
 
-            await self._wait_for_next_scan(composite_key, interval)
+            await self._wait_for_next_scan(composite_key)
 
     async def _start_chat_archiver(
         self,
@@ -874,44 +938,26 @@ class Conductor:
             logger.error(f"[{composite_key}] 채팅 아카이빙 {reason} 실패: {e}")
 
     async def _stop_recording(self, composite_key: str) -> None:
-        """채널의 녹화 및 채팅 아카이빙을 중지한다."""
+        """채널의 녹화 및 채팅 아카이빙을 중지한다. 준비 중이면 준비를 취소한다."""
         task = self._channels.get(composite_key)
         if task is None:
             return
+
+        starting = task.start_task
+        if starting is not None and not starting.done():
+            starting.cancel()
+            await asyncio.wait({starting})
 
         # X Spaces 녹화 중지
         if task.platform == Platform.X_SPACES:
             await self._stop_spaces_recording(composite_key)
             return
 
-        # Chzzk/TwitCasting 파이프라인 중지
-        pipe = task.pipeline
-        if pipe is not None and pipe.state == RecordingState.RECORDING:
+        # Chzzk/TwitCasting/YouTube 파이프라인 중지
+        pipe, watcher = task.pipeline, task.watch_task
+        if pipe is not None and pipe.state in (RecordingState.RECORDING, RecordingState.STOPPING):
             await pipe.stop_recording()
-
-            # ── 알림: 녹화 완료 ──
-            status = pipe.get_status()
-            duration = status.get("duration_seconds", 0) or 0
-            output_file = status.get("output_file") or status.get("output_path") or "N/A"
-            file_size = status.get("file_size_bytes", 0) / (1024 * 1024)
-            duration_str = (
-                f"{duration // 60:.0f}분 {duration % 60:.0f}초" if duration > 0 else "N/A"
-            )
-            self._notify(
-                NotificationKind.RECORDING_COMPLETED,
-                title="⏹ 녹화 완료",
-                description=f"채널: **{task.channel_name or composite_key}**",
-                color="blue",
-                fields={
-                    "녹화 시간": duration_str,
-                    "파일 크기": f"{file_size:.1f} MB",
-                    "저장 경로": str(output_file),
-                },
-            )
-
-        # 녹화 완료 이력 저장
-        if pipe is not None and pipe.state == RecordingState.COMPLETED:
-            self._save_live_history(composite_key, task, pipe.get_status())
+            await self._wait_result_recorded(watcher)
 
         # 채팅 아카이빙 중지
         archiver = task.chat_archiver
@@ -923,9 +969,20 @@ class Conductor:
                 logger.error(f"[{composite_key}] 채팅 아카이빙 중지 실패: {e}")
 
         # 파이프라인 레퍼런스 정리 (모니터 루프의 의도치 않은 자동 재시작 방지)
-        task.pipeline = None
+        # 기다리는 동안 새 녹화가 시작됐다면 그 핸들까지 지우면 안 된다.
+        if task.pipeline is pipe:
+            task.pipeline = None
         # 정지 후 프론트엔드에 즉시 상태 업데이트
         self._broadcast_status()
+
+    @staticmethod
+    async def _wait_result_recorded(watcher: Optional[asyncio.Task]) -> None:
+        """끝난 녹화의 이력과 알림이 남을 때까지 기다린다.
+
+        앱을 종료하는 중이면 기다리지 않는 순간 저장소가 먼저 닫혀 기록이 사라진다.
+        """
+        if watcher is not None:
+            await asyncio.wait({watcher}, timeout=5.0)
 
     async def _start_recording(
         self,
@@ -934,16 +991,44 @@ class Conductor:
         title: Optional[str] = None,
         is_retry: bool = False,
     ) -> None:
-        """채널의 녹화를 시작한다."""
+        """채널의 녹화를 시작하고, 준비가 끝나거나 취소될 때까지 기다린다.
+
+        자동 감지·수동 버튼·자동 녹화 켜기·재시도가 모두 여기로 온다. 준비에 10초 넘게
+        걸릴 수 있어, 그사이 다른 경로가 또 부르면 같은 방송에 녹화기가 두 개 붙었다.
+        준비는 채널당 하나만 두고 겹친 요청은 그 결과를 함께 기다린다.
+        """
         task = self._channels.get(composite_key)
         if task is None:
             return
 
-        # X Spaces는 별도 경로
-        if task.platform == Platform.X_SPACES:
-            await self._start_spaces_recording(composite_key, channel_name=channel_name, title=title)
-            return
+        if not task.is_starting:
+            if task.is_recording:
+                return
+            start = (
+                self._start_spaces_recording
+                if task.platform == Platform.X_SPACES
+                else self._start_stream_recording
+            )
+            task.start_task = asyncio.create_task(
+                start(composite_key, task, channel_name, title, is_retry)
+            )
+        await asyncio.wait({task.start_task})
 
+    async def _start_stream_recording(
+        self,
+        composite_key: str,
+        task: ChannelTask,
+        channel_name: Optional[str],
+        title: Optional[str],
+        is_retry: bool,
+    ) -> None:
+        """Chzzk/TwitCasting/YouTube 녹화를 시작한다."""
+        name = channel_name or task.display_name
+        # 실패할 수 있는 일보다 먼저 바꿔 둔다. 앞 녹화가 남아 있으면 그 녹화가 잘 되던
+        # 시간 때문에 재시도 횟수를 매번 처음부터 다시 세게 된다.
+        previous = task.pipeline
+        pipeline = YtdlpLivePipeline(channel_id=task.channel_id)
+        task.pipeline = pipeline
         try:
             settings = get_settings()
             quality = settings.recording_quality or "best"
@@ -954,13 +1039,16 @@ class Conductor:
 
             # 최초 감지 시 CDN이 스트림 URL을 준비하는 시간을 확보
             if not is_retry:
-                logger.debug(f"[{composite_key}] 스트림 CDN 준비 대기 (5초)...")
-                await asyncio.sleep(5)
+                logger.debug(f"[{composite_key}] 스트림 CDN 준비 대기 ({self._CDN_READY_DELAY}초)...")
+                await asyncio.sleep(self._CDN_READY_DELAY)
                 if not self._running:
                     return
 
-            pipeline = YtdlpLivePipeline(channel_id=task.channel_id)
-            task.pipeline = pipeline
+            # 고른 저장 형식이 이 방송과 맞지 않아 바로 죽은 것일 수 있다.
+            # 형식보다 녹화가 먼저이므로 가장 튼튼한 TS로 다시 시도한다.
+            container = (
+                "ts" if is_retry and previous is not None and previous.died_without_data else None
+            )
 
             # URL 추출이 끝나면 사본은 필요 없다. 녹화 중인 ffmpeg는 쿠키 파일을 읽지 않는다.
             with borrow_cookie_file(live_url) as fallback_cookie_file:
@@ -971,7 +1059,12 @@ class Conductor:
                     quality=quality,
                     cookie_str=cookie_str,
                     fallback_cookie_file=fallback_cookie_file,
+                    container=container,
                 )
+            task.clear_record_error()
+            task.watch_task = asyncio.create_task(
+                self._watch_recording(composite_key, task, pipeline, name)
+            )
             logger.info(f"[{composite_key}] 자동 라이브 녹화 시작 (quality={quality}).")
 
             # ── 알림: 녹화 시작 (재시도 시엔 생략) ──
@@ -979,9 +1072,7 @@ class Conductor:
                 self._notify(
                     NotificationKind.RECORDING_STARTED,
                     title="🎬 녹화 시작",
-                    description=(
-                        f"채널: **{channel_name or composite_key}**\n제목: {title or 'N/A'}"
-                    ),
+                    description=f"채널: **{name}**\n제목: {title or task.title or 'N/A'}",
                     color="green",
                     fields={"화질": quality, "플랫폼": task.platform.value},
                 )
@@ -989,64 +1080,156 @@ class Conductor:
             # ── 채팅 아카이빙 시작 ──
             await self._start_chat_archiver(composite_key, task)
         except Exception as e:
-            task.last_error = f"녹화 시작 오류: {str(e)}"
+            reason = describe_error(e)
+            task.fail_recording(f"녹화 시작 오류: {reason}")
             logger.error(f"[{composite_key}] 녹화 시작 실패: {e}")
 
-            self._notify(
-                NotificationKind.RECORDING_FAILED,
-                title="❌ 녹화 시작 실패",
-                description=f"채널: **{channel_name or composite_key}**\n오류: {str(e)}",
-                color="red",
-            )
+            # 재시도 실패는 알리지 않는다. 방송이 막 끝난 직후에는 플랫폼이 잠시 더
+            # '방송 중'이라고 답해, 정상으로 끝난 녹화가 실패로 전해진다.
+            # 정말 녹화하지 못하고 있으면 재시도를 포기할 때 한 번 알린다.
+            if not is_retry:
+                self._notify(
+                    NotificationKind.RECORDING_FAILED,
+                    title="❌ 녹화 시작 실패",
+                    description=f"채널: **{name}**\n오류: {reason}",
+                    color="red",
+                )
 
         # 녹화 시작/실패 후 프론트엔드에 즉시 상태 업데이트
         self._broadcast_status()
 
+    async def _watch_recording(
+        self, composite_key: str, task: ChannelTask, pipeline: YtdlpLivePipeline, name: str
+    ) -> None:
+        """녹화가 끝나기를 기다렸다가 이력과 알림을 남긴다.
+
+        방송이 끝났든, 오류로 끊겼든, 사용자가 중지했든 여기 한 곳을 지난다.
+        그래서 기록이 빠지거나 두 번 남지 않는다.
+        """
+        await pipeline.wait_finished()
+        if pipeline.failure:
+            task.fail_recording(f"녹화가 끊겼습니다: {pipeline.failure}")
+        self._record_result(composite_key, task, name, pipeline.get_status(), pipeline.failure)
+        self._broadcast_status()
+
+    def _record_result(
+        self,
+        composite_key: str,
+        task: ChannelTask,
+        name: str,
+        status: dict,
+        error: Optional[str],
+    ) -> None:
+        """끝난 녹화를 이력에 저장하고 알린다."""
+        size = status.get("file_size_bytes") or 0
+        if not size:
+            return  # 받은 데이터가 없으면 남은 파일도 없다.
+
+        self._save_live_history(composite_key, task, status, name)
+
+        duration = status.get("duration_seconds") or 0
+        fields = {
+            "녹화 시간": f"{duration // 60:.0f}분 {duration % 60:.0f}초",
+            "파일 크기": f"{size / (1024 * 1024):.1f} MB",
+            "저장 경로": str(status.get("output_path") or "N/A"),
+        }
+        if error is None:
+            self._notify(
+                NotificationKind.RECORDING_COMPLETED,
+                title="⏹ 녹화 완료",
+                description=f"채널: **{name}**",
+                color="blue",
+                fields=fields,
+            )
+            return
+
+        will_retry = task.auto_record and get_settings().max_record_retries > 0
+        self._notify(
+            NotificationKind.RECORDING_FAILED,
+            title="⚠️ 녹화 끊김",
+            description=f"채널: **{name}**\n" + (
+                "방송이 이어지고 있으면 자동으로 다시 녹화합니다."
+                if will_retry
+                else "이어서 녹화하려면 대시보드에서 녹화 버튼을 눌러주세요."
+            ),
+            color="yellow",
+            fields={"이유": error, **fields},
+        )
+
     async def _start_spaces_recording(
         self,
         composite_key: str,
-        channel_name: Optional[str] = None,
-        title: Optional[str] = None,
+        task: ChannelTask,
+        channel_name: Optional[str],
+        title: Optional[str],
+        is_retry: bool,
     ) -> None:
         """X Spaces 녹화를 시작한다 (프로세스 관리는 SpacesRecorder가 담당)."""
-        task = self._channels.get(composite_key)
-        if task is None:
-            return
-
         display_name = channel_name or task.display_name
 
         try:
             await self._spaces.start(task, channel_name=channel_name, title=title)
+            task.clear_record_error()
+            task.watch_task = asyncio.create_task(
+                self._watch_spaces(composite_key, task, display_name, is_retry)
+            )
             logger.info(
                 f"[{composite_key}] X Spaces 녹화 시작 "
                 f"(space_id={task._current_space_id})."
             )
-            self._notify(
-                NotificationKind.RECORDING_STARTED,
-                title="🎬 Spaces 녹화 시작",
-                description=f"채널: **{display_name}**\n제목: {title or 'N/A'}",
-                color="green",
-                fields={"플랫폼": "X Spaces"},
-            )
+            if not is_retry:
+                self._notify(
+                    NotificationKind.RECORDING_STARTED,
+                    title="🎬 Spaces 녹화 시작",
+                    description=f"채널: **{display_name}**\n제목: {title or 'N/A'}",
+                    color="green",
+                    fields={"플랫폼": "X Spaces"},
+                )
         except Exception as e:
-            task.last_error = f"Spaces 녹화 오류: {str(e)}"
             logger.error(f"[{composite_key}] Spaces 녹화 시작 실패: {e}")
+            self._fail_spaces(task, display_name, describe_error(e), notify=not is_retry)
+
+        self._broadcast_status()
+
+    async def _watch_spaces(
+        self, composite_key: str, task: ChannelTask, name: str, is_retry: bool
+    ) -> None:
+        """Spaces 녹화가 끝나기를 기다렸다가 이력과 알림을 남긴다."""
+        result = await self._spaces.wait(task, label=composite_key)
+        self._record_result(composite_key, task, name, result.status, result.error)
+        if result.error:
+            # yt-dlp는 뜬 다음에야 주소를 찾는다. 받은 것 없이 끝났으면 시작에 실패한 것이다.
+            never_started = not result.status["file_size_bytes"]
+            self._fail_spaces(task, name, result.error, notify=never_started and not is_retry)
+        if task.spaces_ended and task.recorded_seconds >= self._HEALTHY_RECORDING_SECONDS:
+            # Spaces는 5분마다 확인한다. 잘 되던 녹화가 끊긴 것이면 그만큼 놓치므로 바로
+            # 확인한다. 곧바로 실패한 녹화까지 깨우면 X에 요청이 몰려 차단될 수 있다.
+            self.trigger_scan_now(composite_key)
+        self._broadcast_status()
+
+    def _fail_spaces(self, task: ChannelTask, name: str, reason: str, notify: bool) -> None:
+        """Spaces 녹화 실패를 화면에 남기고 필요하면 알린다."""
+        task.fail_recording(f"Spaces 녹화 오류: {reason}")
+        if notify:
             self._notify(
                 NotificationKind.RECORDING_FAILED,
                 title="❌ Spaces 녹화 시작 실패",
-                description=f"채널: **{display_name}**\n오류: {str(e)}",
+                description=f"채널: **{name}**\n오류: {reason}",
                 color="red",
             )
-
-        self._broadcast_status()
 
     async def _stop_spaces_recording(self, composite_key: str) -> None:
         """X Spaces 녹화 프로세스를 종료한다."""
         task = self._channels.get(composite_key)
-        if task is None or task.spaces_process is None:
+        if task is None:
+            return
+        task.spaces_ended = False  # 사용자가 멈춘 녹화는 다시 시작하지 않는다.
+        if task.spaces_process is None:
             return
 
+        watcher = task.watch_task
         await self._spaces.stop(task, label=composite_key)
+        await self._wait_result_recorded(watcher)
         self._broadcast_status()
 
     async def start_manual_recording(self, composite_key: str) -> dict:
@@ -1062,30 +1245,56 @@ class Conductor:
             )
             self._channels[composite_key] = task
 
-        pipe = task.pipeline
-        if pipe is not None and pipe.state == RecordingState.RECORDING:
-            return {"error": "이미 녹화 중입니다.", **pipe.get_status()}
+        if task.is_recording:
+            return {**self._recording_status(task), "error": "이미 녹화 중입니다."}
 
-        # 수동 녹화 시에도 상태 정보 업데이트 시도
-        try:
-            engine = self._get_engine(task.platform)
-            status = await engine.check_live_status(task.channel_id)
-            task.channel_name = status.get("channel_name")
-            task.title = status.get("title")
-            if task.platform == Platform.X_SPACES:
-                task._current_space_id = status.get("space_id")
-        except Exception:
-            pass
+        task.retry_count = 0
+        # 자동 감지가 이미 준비 중이면 또 조회하지 않고 그 결과를 함께 기다린다.
+        if not task.is_starting:
+            # 수동 녹화 시에도 상태 정보 업데이트 시도
+            try:
+                engine = self._get_engine(task.platform)
+                status = await engine.check_live_status(task.channel_id)
+                task.channel_name = status.get("channel_name")
+                task.title = status.get("title")
+                if task.platform == Platform.X_SPACES:
+                    task._current_space_id = status.get("space_id")
+            except Exception as e:
+                logger.warning(f"[{composite_key}] 수동 녹화 전 상태 조회 실패: {e}")
 
         await self._start_recording(composite_key)
+        await self._confirm_recording(task)
 
-        if task.platform == Platform.X_SPACES:
-            return {"message": "Spaces 녹화 시작됨.", "space_id": task._current_space_id}
+        result = self._recording_status(task)
+        if task.record_error or not (task.is_recording or result.get("file_size_bytes")):
+            cancelled = task.start_task is not None and task.start_task.cancelled()
+            result["error"] = task.record_error or (
+                "녹화를 준비하는 중에 중지했습니다." if cancelled else "녹화를 시작하지 못했습니다."
+            )
+            # 방송 중이 아닌 채널에는 다시 시도할 일이 없으므로 오류 표시를 남겨 두지 않는다.
+            if not task.is_live:
+                task.clear_record_error()
+                self._broadcast_status()
+        elif task.platform == Platform.X_SPACES:
+            result["message"] = "Spaces 녹화 시작됨."
+        return result
 
-        pipe = task.pipeline
-        if pipe is not None:
-            return pipe.get_status()
-        return {"error": "녹화 시작 실패."}
+    def _recording_status(self, task: ChannelTask) -> dict:
+        """채널의 녹화 상태. 녹화한 적이 없으면 빈 딕셔너리."""
+        if task.spaces_process is not None:
+            return self._spaces.get_status(task)
+        return task.pipeline.get_status() if task.pipeline is not None else {}
+
+    async def _confirm_recording(self, task: ChannelTask) -> None:
+        """첫 데이터가 들어오거나 녹화기가 바로 죽는지 잠깐 지켜본다.
+
+        녹화기가 뜬 것만으로 성공이라고 답하면, 접근이 거부돼 곧바로 끝난 경우에도
+        화면에는 녹화를 시작했다고 나온다.
+        """
+        for _ in range(self._CONFIRM_TIMEOUT * 2):
+            if not task.is_recording or self._recording_status(task).get("file_size_bytes"):
+                return
+            await asyncio.sleep(0.5)
 
     async def stop_manual_recording(self, composite_key: str) -> dict:
         """수동으로 특정 채널의 녹화를 중지한다."""
@@ -1093,8 +1302,13 @@ class Conductor:
         if task is None:
             return {"error": "녹화 중인 채널이 아닙니다."}
 
+        task.clear_record_error()  # 끊긴 녹화를 자동으로 다시 시작하지 않게 한다.
+        if task.is_starting:
+            await self._stop_recording(composite_key)
+            return {"message": "녹화 준비를 취소했습니다."}
+
         if task.platform == Platform.X_SPACES:
-            await self._stop_spaces_recording(composite_key)
+            await self._stop_recording(composite_key)
             return {"message": "Spaces 녹화 중지됨."}
 
         pipe = task.pipeline
@@ -1107,13 +1321,15 @@ class Conductor:
     async def stop_all_recordings(self) -> dict:
         """현재 진행 중인 모든 채널의 녹화를 중지한다."""
         stopped_count = 0
-        for composite_key, task in list(self._channels.items()):
-            if task.platform == Platform.X_SPACES and task.spaces_process is not None:
-                await self._stop_spaces_recording(composite_key)
-                stopped_count += 1
-            elif task.pipeline is not None and task.pipeline.state == RecordingState.RECORDING:
-                await self._stop_recording(composite_key)
-                stopped_count += 1
+        targets: list[str] = []
+        for composite_key, task in self._channels.items():
+            active = task.is_starting or task.is_recording
+            # 끊긴 뒤 다시 시작하기를 기다리는 채널도 멈춰야 잠시 뒤 저절로 녹화되지 않는다.
+            if active or task.recording_broke_off:
+                task.clear_record_error()
+                targets.append(composite_key)
+                stopped_count += active
+        await self._stop_many(targets)
 
         return {"stopped_count": stopped_count, "message": f"{stopped_count}개의 채널 녹화를 중지했습니다."}
 
@@ -1143,12 +1359,7 @@ class Conductor:
                 status["recording"] = pipe.get_status()
 
             if task.spaces_process is not None:
-                status["recording"] = {
-                    "is_recording": True,
-                    "state": "recording",
-                    "platform": "x_spaces",
-                    "space_id": task._current_space_id,
-                }
+                status["recording"] = self._spaces.get_status(task)
 
             # X Spaces URL 캡처 정보
             if task.platform == Platform.X_SPACES:
@@ -1167,7 +1378,9 @@ class Conductor:
 
     # ── 라이브 이력 관리 ─────────────────────────────────────
 
-    def _save_live_history(self, composite_key: str, task: ChannelTask, pipe_status: dict) -> None:
+    def _save_live_history(
+        self, composite_key: str, task: ChannelTask, pipe_status: dict, channel_name: str
+    ) -> None:
         """라이브 녹화 완료 이력을 저장한다.
 
         기존 JSON 구현은 매번 전체 파일을 읽고 다시 썼기 때문에 이력이 쌓일수록
@@ -1178,7 +1391,8 @@ class Conductor:
                 "composite_key": composite_key,
                 "platform": task.platform.value,
                 "channel_id": task.channel_id,
-                "channel_name": task.channel_name or task.channel_id,
+                # 방송이 끝난 뒤에는 플랫폼이 채널명을 주지 않기도 해서 시작할 때의 이름을 쓴다.
+                "channel_name": channel_name,
                 "started_at": pipe_status.get("start_time"),
                 "ended_at": datetime.now().isoformat(),
                 "duration_seconds": pipe_status.get("duration_seconds", 0),

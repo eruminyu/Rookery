@@ -12,6 +12,7 @@ import httpx
 
 from app.core.config import get_settings
 from app.core.logger import logger
+from app.core.utils import clean_filename
 from app.engine.base import LiveStatus
 
 from app.engine.x_spaces.api import (
@@ -177,7 +178,8 @@ class XSpacesEngine:
         safe_channel = _sanitize_filename(channel_name)
         safe_title = _sanitize_filename(title or "X Spaces")
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        filename = f"[{safe_channel}] {safe_title}_{timestamp}.m4a"
+        # 각각 50자로 잘라도 한글이면 합쳐서 Linux의 255바이트 상한을 넘는다.
+        filename = clean_filename(f"[{safe_channel}] {safe_title}") + f"_{timestamp}.m4a"
 
         output_path = Path(output_dir) / filename
         output_path.parent.mkdir(parents=True, exist_ok=True)
