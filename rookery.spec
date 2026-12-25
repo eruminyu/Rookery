@@ -3,6 +3,8 @@
 # 사용법: pyinstaller rookery.spec --clean
 
 import re
+import sys
+from importlib.metadata import distribution, packages_distributions
 from pathlib import Path
 
 import certifi
@@ -16,6 +18,9 @@ from PyInstaller.utils.win32.versioninfo import (
     VarStruct,
     VSVersionInfo,
 )
+
+sys.path.insert(0, str(Path(SPECPATH) / "scripts"))
+import third_party_licenses as licenses
 
 # ── 파일 속성용 버전 ─────────────────────────────────────────
 # backend/app/version.py 하나만 보고 읽는다. 여기에 숫자를 또 적어두면
@@ -129,9 +134,28 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=["tkinter", "test", "unittest", "pytest", "setuptools"],
+    # mutagen(GPL)은 음원 파일에 태그를 쓸 때만 필요하고 이 앱은 그 기능을 쓰지 않는다.
+    # 넣으면 배포본 전체가 GPL을 따라야 하고, 없으면 yt-dlp가 알아서 건너뛴다.
+    excludes=["tkinter", "test", "unittest", "pytest", "setuptools", "mutagen"],
     noarchive=False,
 )
+
+# ── 함께 넣은 오픈소스의 라이선스 ─────────────────────────────
+# 설치된 패키지를 전부 적으면 넣지도 않은 개발 도구가 섞인다. 실제로 들어간 모듈에서
+# 거꾸로 패키지를 찾는다. PyInstaller는 exe를 여는 부분이 함께 들어가므로 따로 더한다.
+_OWNERS = packages_distributions()
+_BUNDLED = {re.split(r"[\\/.]", name, maxsplit=1)[0] for name, _, _ in [*a.pure, *a.binaries]}
+_PACKAGES = {package for module in _BUNDLED for package in _OWNERS.get(module, [])} | {"pyinstaller"}
+_LICENSES = Path(workpath) / "third-party-licenses.txt"
+licenses.write(
+    [
+        licenses.python_itself(Path(sys.base_prefix) / "LICENSE.txt", sys.version.split()[0]),
+        *licenses.python_components(distribution(name) for name in _PACKAGES),
+        *licenses.web_components(Path("frontend")),
+    ],
+    _LICENSES,
+)
+a.datas.append((f"app/static/{licenses.STATIC_PATH}", str(_LICENSES), "DATA"))
 
 pyz = PYZ(a.pure)
 

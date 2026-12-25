@@ -400,6 +400,8 @@ Moi Labs·TwitCasting, X Corp를 비롯한 어떤 플랫폼 사업자와도
 
 Rookery는 FFmpeg를 직접 번들하지 않습니다. FFmpeg에는 빌드 구성에 따라 LGPL 또는 GPL이 적용될 수 있으므로 [FFmpeg License](https://ffmpeg.org/legal.html)를 확인하세요.
 
+Windows 배포본에는 Python과 여러 오픈소스 패키지가 함께 들어 있습니다. 목록과 라이선스 전문은 앱의 **설정 → 정보 → 포함된 오픈소스**에서 볼 수 있습니다. 트레이 아이콘에 쓰는 [pystray](https://github.com/moses-palmer/pystray)는 LGPL 3.0으로 배포됩니다.
+
 - 다운로드한 콘텐츠를 무단 재배포하거나 상업적으로 이용하지 마세요.
 - 플랫폼 인증 정보와 계정 보안은 사용자가 직접 관리해야 합니다.
 - 비공개 API와 플랫폼 구조는 예고 없이 바뀔 수 있습니다.

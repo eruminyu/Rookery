@@ -6,6 +6,8 @@ import { Card, CardHeader } from "../ui/primitives";
 /** 저작자 표기. LICENSE·README·exe 파일 속성과 같은 문구를 쓴다. */
 const AUTHOR = "Serian";
 const REPOSITORY_URL = "https://github.com/eruminyu/Rookery";
+/** 배포본을 만들 때 scripts/third_party_licenses.py가 넣는 파일. 소스로 설치한 환경에는 없다. */
+const LICENSES_URL = "/assets/third-party-licenses.txt";
 
 interface Props {
     settings: SettingsType | null;
@@ -26,13 +28,17 @@ function InfoRow({ label, children, last = false }: { label: string; children: R
 
 export function InfoTab({ settings, onDirtyChange }: Props) {
     const [version, setVersion] = useState<string | null>(null);
+    const [packaged, setPackaged] = useState(false);
 
     useEffect(() => onDirtyChange?.(false), [onDirtyChange]);
 
     useEffect(() => {
         // 버전은 backend/app/version.py가 단일 출처다. 화면에 상수로 박아두면 어긋난다.
         api.getUpdateStatus()
-            .then((info) => setVersion(info.current_version))
+            .then((info) => {
+                setVersion(info.current_version);
+                setPackaged(info.environment !== "linux-native");
+            })
             .catch(() => setVersion(null));
     }, []);
 
@@ -73,14 +79,33 @@ export function InfoTab({ settings, onDirtyChange }: Props) {
                             github.com/eruminyu/Rookery
                         </a>
                     </InfoRow>
-                    <InfoRow label="라이선스" last>
+                    <InfoRow label="라이선스" last={!packaged}>
                         <span className="text-ink-muted">MIT</span>
                     </InfoRow>
+                    {packaged && (
+                        <InfoRow label="포함된 오픈소스" last>
+                            <a
+                                href={LICENSES_URL}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="text-[var(--primary)] hover:underline"
+                            >
+                                목록과 라이선스 보기
+                            </a>
+                        </InfoRow>
+                    )}
                 </div>
                 <p className="text-xs text-ink-faint mt-4 leading-relaxed">
                     Copyright &copy; 2026 {AUTHOR}. MIT License로 배포됩니다.
                     <br />
                     FFmpeg는 번들되지 않으며 각자의 라이선스를 따릅니다.
+                    {/* LGPL은 저작권을 표시하는 화면에 그 라이브러리도 함께 적도록 요구한다. */}
+                    {packaged && (
+                        <>
+                            <br />
+                            트레이 아이콘은 pystray를 사용합니다. Copyright &copy; 2016-2022 Moses Palmér, LGPL 3.0.
+                        </>
+                    )}
                 </p>
             </Card>
         </div>
