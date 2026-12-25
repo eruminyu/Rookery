@@ -13,10 +13,12 @@ from typing import Optional
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, UploadFile, File
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
+from app.api.settings._shared import env_write_errors, reject_unsavable_text
 from app.core.config import get_settings
 from app.core.utils import (
+    extract_channel_id,
     extract_twitcasting_id,
     extract_x_id,
     update_env_file as _update_env_file,
@@ -42,6 +44,8 @@ class AddPlatformChannelRequest(BaseModel):
 
 class TwitcastingSettingsRequest(BaseModel):
     """TwitCasting 인증 설정 업데이트 요청."""
+
+    model_config = ConfigDict(str_strip_whitespace=True)
 
     client_id: str = Field(..., description="TwitCasting Client ID")
     client_secret: str = Field(..., description="TwitCasting Client Secret")
@@ -79,7 +83,9 @@ async def add_platform_channel(req: AddPlatformChannelRequest):
     # URL로 입력해도 ID만 추출 (YouTube 공유/라이브 URL이면 페이지에서 채널을 역조회)
     channel_id = req.channel_id
     try:
-        if platform == Platform.TWITCASTING:
+        if platform == Platform.CHZZK:
+            channel_id = extract_channel_id(channel_id)
+        elif platform == Platform.TWITCASTING:
             channel_id = extract_twitcasting_id(channel_id)
         elif platform == Platform.X_SPACES:
             channel_id = extract_x_id(channel_id)
@@ -180,10 +186,12 @@ async def get_platform_status():
 @router.put("/settings/twitcasting", summary="TwitCasting 인증 설정 업데이트")
 async def update_twitcasting_settings(req: TwitcastingSettingsRequest):
     """TwitCasting Client ID/Secret을 .env 파일에 저장합니다."""
-    _update_env_file({
-        "TWITCASTING_CLIENT_ID": req.client_id,
-        "TWITCASTING_CLIENT_SECRET": req.client_secret,
-    })
+    reject_unsavable_text(req)
+    with env_write_errors(applied=False):
+        _update_env_file({
+            "TWITCASTING_CLIENT_ID": req.client_id,
+            "TWITCASTING_CLIENT_SECRET": req.client_secret,
+        })
     # 캐시 무효화
     get_settings.cache_clear()
     return {"message": "TwitCasting 인증 설정 저장 완료."}
@@ -198,6 +206,17 @@ else:
     _YOUTUBE_COOKIE_SAVE_PATH = Path(__file__).resolve().parents[2] / "data" / "youtube_cookies.txt"
 
 
+def _forget_cookie_file(env_key: str, save_path: Path) -> None:
+    """쿠키 설정을 비우고 파일을 지운다.
+
+    파일부터 지우면 .env 저장에 실패했을 때 없는 쿠키를 계속 가리키게 된다.
+    """
+    with env_write_errors(applied=False):
+        _update_env_file({env_key: ""})
+    get_settings.cache_clear()
+    save_path.unlink(missing_ok=True)
+
+
 @router.post("/x/cookie", summary="X Spaces 쿠키 파일 업로드")
 async def upload_x_cookie(file: UploadFile = File(...)):
     """Netscape 형식 쿠키 파일을 업로드하여 서버에 저장합니다."""
@@ -207,7 +226,8 @@ async def upload_x_cookie(file: UploadFile = File(...)):
     content = await file.read()
     save_path.write_bytes(content)
 
-    _update_env_file({"X_COOKIE_FILE": str(save_path)})
+    with env_write_errors(applied=False):
+        _update_env_file({"X_COOKIE_FILE": str(save_path)})
     get_settings.cache_clear()
     return {"message": "쿠키 파일 업로드 완료.", "path": str(save_path)}
 
@@ -215,12 +235,7 @@ async def upload_x_cookie(file: UploadFile = File(...)):
 @router.delete("/x/cookie", summary="X Spaces 쿠키 파일 삭제")
 async def delete_x_cookie():
     """저장된 쿠키 파일을 삭제하고 설정을 초기화합니다."""
-    save_path = _COOKIE_SAVE_PATH
-    if save_path.exists():
-        save_path.unlink()
-
-    _update_env_file({"X_COOKIE_FILE": ""})
-    get_settings.cache_clear()
+    _forget_cookie_file("X_COOKIE_FILE", _COOKIE_SAVE_PATH)
     return {"message": "쿠키 파일 삭제 완료."}
 
 
@@ -229,7 +244,8 @@ def _save_youtube_netscape_cookies(netscape_text: str) -> str:
     save_path = _YOUTUBE_COOKIE_SAVE_PATH
     save_path.parent.mkdir(parents=True, exist_ok=True)
     save_path.write_text(netscape_text, encoding="utf-8")
-    _update_env_file({"YOUTUBE_COOKIE_FILE": str(save_path)})
+    with env_write_errors(applied=False):
+        _update_env_file({"YOUTUBE_COOKIE_FILE": str(save_path)})
     get_settings.cache_clear()
     return str(save_path)
 
@@ -277,10 +293,5 @@ async def youtube_browser_login():
 @router.delete("/youtube/cookie", summary="YouTube 쿠키 파일 삭제")
 async def delete_youtube_cookie():
     """저장된 YouTube 쿠키 파일을 삭제하고 설정을 초기화합니다."""
-    save_path = _YOUTUBE_COOKIE_SAVE_PATH
-    if save_path.exists():
-        save_path.unlink()
-
-    _update_env_file({"YOUTUBE_COOKIE_FILE": ""})
-    get_settings.cache_clear()
+    _forget_cookie_file("YOUTUBE_COOKIE_FILE", _YOUTUBE_COOKIE_SAVE_PATH)
     return {"message": "YouTube 쿠키 삭제 완료."}

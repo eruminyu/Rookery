@@ -30,6 +30,25 @@ class _ReusableCookieStream(io.StringIO):
         return super().__iter__()
 
 
+def clean_cookie(name: str, value: Optional[str]) -> str:
+    """복사할 때 섞인 앞뒤 공백과 줄바꿈을 지운 쿠키 값을 반환한다. 미설정이면 빈 문자열.
+
+    쓸 수 없는 문자가 남은 값을 헤더에 넣으면 치지직 요청이 모두 예외로 끝나고,
+    그 예외 문구에 쿠키 원문이 실려 로그와 화면으로 나간다.
+
+    Raises:
+        ValueError: 헤더로 쓸 수 없는 문자가 있을 때. 문구에 쿠키 값은 넣지 않는다.
+    """
+    value = (value or "").strip()
+    # 공백·제어 문자·한글과, 쿠키 값을 끝내는 `;`
+    if any(not "!" <= ch <= "~" or ch == ";" for ch in value):
+        raise ValueError(
+            f"{name} 쿠키에 쓸 수 없는 문자(공백, 줄바꿈, 한글, 세미콜론 등)가 들어 있습니다. "
+            "쿠키 값만 다시 복사해 주세요."
+        )
+    return value
+
+
 @dataclass(frozen=True)
 class ChzzkCookies:
     """치지직 인증 쿠키 데이터."""
@@ -78,8 +97,17 @@ class AuthManager:
         nid_ses: Optional[str] = None,
     ) -> None:
         settings = get_settings()
-        self._nid_aut = nid_aut or settings.nid_aut
-        self._nid_ses = nid_ses or settings.nid_ses
+        self._nid_aut = self._load_cookie("NID_AUT", nid_aut or settings.nid_aut)
+        self._nid_ses = self._load_cookie("NID_SES", nid_ses or settings.nid_ses)
+
+    @staticmethod
+    def _load_cookie(name: str, value: Optional[str]) -> Optional[str]:
+        """저장된 쿠키를 읽는다. 쓸 수 없는 값이면 녹화까지 멈추지 않도록 없는 것으로 본다."""
+        try:
+            return clean_cookie(name, value) or None
+        except ValueError as e:
+            logger.warning(f"저장된 쿠키를 쓸 수 없어 비로그인으로 동작합니다. {e}")
+            return None
 
     @property
     def is_authenticated(self) -> bool:
@@ -118,7 +146,20 @@ class AuthManager:
         return None
 
     def update_cookies(self, nid_aut: str, nid_ses: str) -> None:
-        """런타임 및 파일에 쿠키를 갱신한다."""
+        """런타임 및 파일에 쿠키를 갱신한다.
+
+        한쪽만 비어 있으면 그 쿠키는 기존 값을 유지하고, 둘 다 비어 있으면 모두 지운다.
+
+        Raises:
+            ValueError: 헤더로 쓸 수 없는 문자가 있을 때. 기존 쿠키는 그대로다.
+            OSError: .env에 저장하지 못했을 때. 실행 중인 쿠키는 이미 바뀌어 있다.
+        """
+        nid_aut = clean_cookie("NID_AUT", nid_aut)
+        nid_ses = clean_cookie("NID_SES", nid_ses)
+        if nid_aut or nid_ses:
+            nid_aut = nid_aut or self._nid_aut or ""
+            nid_ses = nid_ses or self._nid_ses or ""
+
         self._nid_aut = nid_aut
         self._nid_ses = nid_ses
 

@@ -10,14 +10,22 @@ import string
 
 from fastapi import APIRouter, HTTPException, Query
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.core.config import get_settings
 from app.core.utils import update_env_file as _update_env_file
 
 from app.services.notifications import KIND_LABELS
 
-from app.api.settings._shared import SETTINGS_PREFIX, SETTINGS_TAGS, VALID_FORMATS, VALID_QUALITIES, _csv_to_list
+from app.api.settings._shared import (
+    SETTINGS_PREFIX,
+    SETTINGS_TAGS,
+    VALID_FORMATS,
+    VALID_QUALITIES,
+    _csv_to_list,
+    env_write_errors,
+    reject_unsavable_text,
+)
 
 
 # ── 요청 스키마 ──────────────────────────────────────────
@@ -27,6 +35,9 @@ router = APIRouter(prefix=SETTINGS_PREFIX, tags=SETTINGS_TAGS)
 
 class GeneralSettingsUpdateRequest(BaseModel):
     """일반 설정 업데이트 요청."""
+
+    # Windows는 폴더를 만들 때만 끝 공백을 지우므로, 공백이 남은 경로 안에는 파일을 만들지 못한다.
+    model_config = ConfigDict(str_strip_whitespace=True)
 
     download_dir: Optional[str] = Field(None, description="녹화 저장 경로")
     monitor_interval: Optional[int] = Field(None, ge=5, le=300, description="감시 주기 (초)")
@@ -93,6 +104,7 @@ async def get_current_settings():
 @router.put("/general", summary="일반 설정 업데이트")
 async def update_general_settings(req: GeneralSettingsUpdateRequest):
     """일반 설정(저장 경로, 감시 주기, 포맷, 품질)을 업데이트합니다."""
+    reject_unsavable_text(req)
     settings = get_settings()
     env_updates: dict[str, str] = {}
 
@@ -169,10 +181,8 @@ async def update_general_settings(req: GeneralSettingsUpdateRequest):
 
     # .env 영구 저장
     if env_updates:
-        try:
+        with env_write_errors():
             _update_env_file(env_updates)
-        except Exception as e:
-            print(f"설정 파일 저장 실패: {e}")
 
     return {
         "message": "설정이 업데이트되었습니다.",

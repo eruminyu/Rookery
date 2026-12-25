@@ -11,7 +11,13 @@ from pydantic import BaseModel, Field
 from app.core.config import get_settings
 from app.core.utils import update_env_file as _update_env_file
 
-from app.api.settings._shared import SETTINGS_PREFIX, SETTINGS_TAGS, VALID_FORMATS, VALID_QUALITIES
+from app.api.settings._shared import (
+    SETTINGS_PREFIX,
+    SETTINGS_TAGS,
+    VALID_FORMATS,
+    VALID_QUALITIES,
+    env_write_errors,
+)
 
 
 # ── 요청 스키마 ──────────────────────────────────────────
@@ -48,13 +54,11 @@ async def update_download_settings(req: DownloadSettingsUpdateRequest):
     settings.keep_download_parts = req.keep_download_parts
     settings.max_record_retries = req.max_record_retries
 
-    try:
+    with env_write_errors():
         _update_env_file({
             "KEEP_DOWNLOAD_PARTS": str(req.keep_download_parts).lower(),
             "MAX_RECORD_RETRIES": str(req.max_record_retries),
         })
-    except Exception as e:
-        print(f"설정 파일 저장 실패: {e}")
 
     return {
         "message": "다운로드 설정이 업데이트되었습니다.",
@@ -105,15 +109,11 @@ async def update_vod_settings(req: VodSettingsUpdateRequest):
 
     # .env 영구 저장
     if env_updates:
-        try:
+        with env_write_errors():
             _update_env_file(env_updates)
-        except Exception as e:
-            print(f"설정 파일 저장 실패: {e}")
 
-    # VodEngine의 세마포어를 업데이트하려면 재시작이 필요
-    # 현재는 런타임 중 반영 불가 (재시작 필요 안내)
     return {
-        "message": "VOD 설정이 업데이트되었습니다. 일부 설정은 서버 재시작 후 적용됩니다.",
+        "message": "VOD 설정이 업데이트되었습니다.",
         "settings": {
             "vod_max_concurrent": settings.vod_max_concurrent,
             "vod_default_quality": settings.vod_default_quality,
@@ -129,12 +129,10 @@ async def update_chat_settings(req: ChatSettingsUpdateRequest):
     settings = get_settings()
     settings.chat_archive_enabled = req.chat_archive_enabled
 
-    try:
+    with env_write_errors():
         _update_env_file({
             "CHAT_ARCHIVE_ENABLED": str(req.chat_archive_enabled).lower(),
         })
-    except Exception as e:
-        print(f"설정 파일 저장 실패: {e}")
 
     return {
         "message": "채팅 아카이빙 설정이 업데이트되었습니다.",

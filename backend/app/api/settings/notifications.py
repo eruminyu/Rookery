@@ -6,15 +6,21 @@ from typing import Optional
 
 from fastapi import APIRouter, HTTPException
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.core.config import get_settings
-from app.core.logger import logger
 from app.core.utils import update_env_file as _update_env_file
 
 from app.services.notifications import NotificationKind
 
-from app.api.settings._shared import SETTINGS_PREFIX, SETTINGS_TAGS, _csv_to_list, _list_to_csv
+from app.api.settings._shared import (
+    SETTINGS_PREFIX,
+    SETTINGS_TAGS,
+    _csv_to_list,
+    _list_to_csv,
+    env_write_errors,
+    reject_unsavable_text,
+)
 
 
 # ── 요청 스키마 ──────────────────────────────────────────
@@ -24,6 +30,9 @@ router = APIRouter(prefix=SETTINGS_PREFIX, tags=SETTINGS_TAGS)
 
 class DiscordSettingsUpdateRequest(BaseModel):
     """Discord Bot 및 알림 설정 업데이트 요청."""
+
+    # .env에는 공백을 지운 값이, 실행 중인 설정에는 공백이 남은 값이 들어가면 재시작 전후가 달라진다.
+    model_config = ConfigDict(str_strip_whitespace=True)
 
     discord_bot_token: Optional[str] = Field(None, description="Discord Bot 토큰")
     discord_notification_channel_id: Optional[str] = Field(None, description="알림을 보낼 Discord 채널 ID")
@@ -53,16 +62,17 @@ async def update_discord_settings(req: DiscordSettingsUpdateRequest):
     토큰/채널 ID 변경은 재시작 후 적용되지만, 알림 종류·멘션·TTL은
     매 전송 시 설정을 다시 읽으므로 즉시 반영됩니다.
     """
+    reject_unsavable_text(req)
     settings = get_settings()
 
     updates = {}
     if req.discord_bot_token is not None:
-        settings.discord_bot_token = req.discord_bot_token if req.discord_bot_token.strip() else None
-        updates["DISCORD_BOT_TOKEN"] = req.discord_bot_token.strip()
+        settings.discord_bot_token = req.discord_bot_token or None
+        updates["DISCORD_BOT_TOKEN"] = req.discord_bot_token
 
     if req.discord_notification_channel_id is not None:
-        settings.discord_notification_channel_id = req.discord_notification_channel_id if req.discord_notification_channel_id.strip() else None
-        updates["DISCORD_NOTIFICATION_CHANNEL_ID"] = req.discord_notification_channel_id.strip()
+        settings.discord_notification_channel_id = req.discord_notification_channel_id or None
+        updates["DISCORD_NOTIFICATION_CHANNEL_ID"] = req.discord_notification_channel_id
 
     if req.discord_command_user_ids is not None:
         cleaned = ",".join(
@@ -74,11 +84,11 @@ async def update_discord_settings(req: DiscordSettingsUpdateRequest):
         updates["DISCORD_COMMAND_USER_IDS"] = cleaned
 
     if req.discord_command_channel_id is not None:
-        settings.discord_command_channel_id = req.discord_command_channel_id.strip() or None
-        updates["DISCORD_COMMAND_CHANNEL_ID"] = req.discord_command_channel_id.strip()
+        settings.discord_command_channel_id = req.discord_command_channel_id or None
+        updates["DISCORD_COMMAND_CHANNEL_ID"] = req.discord_command_channel_id
 
     if req.discord_webhook_url is not None:
-        url = req.discord_webhook_url.strip()
+        url = req.discord_webhook_url
         if url and not url.startswith("https://"):
             raise HTTPException(
                 status_code=400,
@@ -96,17 +106,15 @@ async def update_discord_settings(req: DiscordSettingsUpdateRequest):
         updates["DISCORD_MENTION_EVENTS"] = settings.discord_mention_events
 
     if req.discord_mention_target is not None:
-        settings.discord_mention_target = req.discord_mention_target.strip() or "@here"
+        settings.discord_mention_target = req.discord_mention_target or "@here"
         updates["DISCORD_MENTION_TARGET"] = settings.discord_mention_target
 
     if req.discord_notify_ttl is not None:
         settings.discord_notify_ttl = req.discord_notify_ttl
         updates["DISCORD_NOTIFY_TTL"] = str(req.discord_notify_ttl)
 
-    try:
+    with env_write_errors():
         _update_env_file(updates)
-    except Exception as e:
-        logger.error(f"설정 파일 저장 실패: {e}")
 
     return {
         "message": "Discord 설정이 업데이트되었습니다. 토큰/채널 변경은 재시작 후 적용됩니다.",

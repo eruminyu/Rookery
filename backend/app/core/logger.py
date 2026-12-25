@@ -10,6 +10,8 @@ import sys
 import threading
 from pathlib import Path
 
+from app.core.errors import mask_secrets
+
 
 # stderr에 찍히는 줄에서 레벨을 읽어내기 위한 접두어.
 # yt-dlp가 "WARNING: ...", "ERROR: ...", "Deprecated Feature: ..." 꼴로 쓰고 여러 라이브러리가 같은 관습을 따른다.
@@ -99,9 +101,20 @@ class _StderrToLogger:
             return False
 
 
+class _MaskingFormatter(logging.Formatter):
+    """쿠키와 토큰을 가리고 찍는 포맷터.
+
+    예외 문구와 트레이스백에는 라이브러리가 헤더 값을 통째로 담기도 한다. 로그 파일은
+    화면에서 내려받아 문의에 첨부하므로, 호출부마다 조심하는 대신 나가는 길목에서 거른다.
+    """
+
+    def format(self, record: logging.LogRecord) -> str:
+        return mask_secrets(super().format(record))
+
+
 def _make_formatter() -> logging.Formatter:
     """콘솔·파일·uvicorn 핸들러가 같은 줄 모양을 쓰도록 한곳에서 만든다."""
-    return logging.Formatter(
+    return _MaskingFormatter(
         fmt="%(asctime)s | %(levelname)-8s | %(name)s | %(message)s",
         datefmt="%Y-%m-%d %H:%M:%S",
     )

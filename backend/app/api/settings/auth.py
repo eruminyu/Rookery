@@ -7,7 +7,7 @@ from fastapi import APIRouter, HTTPException
 
 from pydantic import BaseModel, Field
 
-from app.api.settings._shared import SETTINGS_PREFIX, SETTINGS_TAGS
+from app.api.settings._shared import SETTINGS_PREFIX, SETTINGS_TAGS, env_write_errors
 
 
 # ── 요청 스키마 ──────────────────────────────────────────
@@ -24,11 +24,17 @@ class CookieUpdateRequest(BaseModel):
 
 @router.put("/cookies", summary="인증 쿠키 업데이트")
 async def update_cookies(req: CookieUpdateRequest):
-    """치지직 인증 쿠키(NID_AUT, NID_SES)를 업데이트합니다."""
+    """치지직 인증 쿠키(NID_AUT, NID_SES)를 업데이트합니다.
+
+    한쪽만 비어 있으면 그 쿠키는 기존 값을 유지하고, 둘 다 비어 있으면 모두 지웁니다.
+    """
     from app.main import get_recorder_service
 
     service = get_recorder_service()
-    return service.update_cookies(req.nid_aut, req.nid_ses)
+    with env_write_errors():
+        result = service.update_cookies(req.nid_aut, req.nid_ses)
+    # 모두 지웠거나 한쪽만 저장된 경우까지 로그인으로 표시하지 않는다.
+    return {**result, **service.get_auth_status()}
 
 
 @router.post("/cookies/test", summary="쿠키 유효성 검증")

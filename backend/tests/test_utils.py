@@ -11,7 +11,13 @@ from unittest.mock import AsyncMock
 import pytest
 
 from app.core import utils as core_utils
-from app.core.utils import clean_filename
+from app.core.utils import (
+    clean_filename,
+    extract_channel_id,
+    extract_twitcasting_id,
+    extract_x_id,
+    extract_youtube_id,
+)
 
 # yt-dlp가 조각을 받을 때 파일명 뒤에 붙는 가장 긴 접미사
 _LONGEST_SUFFIX = ".f1080p.mp4.part-Frag12345.part"
@@ -75,3 +81,159 @@ async def test_spaces_filename_fits_byte_limited_os(byte_limited, monkeypatch, t
     )
 
     assert len((Path(path).name + ".part").encode("utf-8")) <= 255
+
+
+# ── 채널 주소 해석 ────────────────────────────────────────
+
+CHZZK_ID = "0123456789abcdef0123456789abcdef"
+
+
+@pytest.mark.parametrize("value", [
+    "https://chzzk.naver.com/live/{id}",
+    "https://chzzk.naver.com/{id}",
+    "https://chzzk.naver.com/{id}/",
+    "https://chzzk.naver.com/{id}/videos",
+    "https://chzzk.naver.com/{id}/videos?videoType=REPLAY&page=1",
+    "https://chzzk.naver.com/{id}/clips#top",
+    "https://chzzk.naver.com/live/{id}/?x=1",
+    "https://chzzk.naver.com/live/{id}?next=/lives/",
+    "https://chzzk.naver.com/live/{id}/chat",
+    "https://m.chzzk.naver.com/live/{id}",
+    "HTTPS://CHZZK.NAVER.COM/live/{id}",
+    "chzzk.naver.com/live/{id}",
+    "  https://chzzk.naver.com/live/{id}\n",
+    "{id}",
+    " {id} ",
+])
+def test_chzzk_channel_id_from_any_channel_address(value):
+    assert extract_channel_id(value.format(id=CHZZK_ID)) == CHZZK_ID
+
+
+@pytest.mark.parametrize("value", ["abc123", "videos", "없는채널!!", "a?x=1"])
+def test_chzzk_plain_id_is_returned_as_is(value):
+    assert extract_channel_id(value) == value
+
+
+@pytest.mark.parametrize("value", [
+    "",
+    "   ",
+    "https://chzzk.naver.com",
+    "https://chzzk.naver.com/",
+    "https://chzzk.naver.com/live",
+    "https://chzzk.naver.com/live/?x=1",
+    "https://chzzk.naver.com/lives",
+    "https://chzzk.naver.com/following",
+    "https://chzzk.naver.com/video/1234567",
+    "https://chzzk.naver.com/clips/AbCd1234",
+    "https://chzzk.naver.com/category/GAME/League_of_Legends",
+    f"https://chzzk.naver.com/live/{CHZZK_ID}\n{CHZZK_ID}",
+    f"https://example.com/{CHZZK_ID}",
+    f"https://example.com/?u=chzzk.naver.com/{CHZZK_ID}",
+    f"https://chzzk.naver.com.example.com/live/{CHZZK_ID}",
+    f"https://chzzk.naver.com@example.com/live/{CHZZK_ID}",
+    f"example.com/chzzk.naver.com/{CHZZK_ID}",
+    "https://[잘못된 주소",
+])
+def test_chzzk_rejects_addresses_that_are_not_channels(value):
+    with pytest.raises(ValueError):
+        extract_channel_id(value)
+
+
+@pytest.mark.parametrize("value", [
+    "https://x.com/some_user",
+    "https://x.com/some_user/",
+    "https://x.com/some_user?s=21",
+    "https://x.com/some_user/?s=21&t=a/b",
+    "https://x.com/some_user#m",
+    "https://x.com/some_user/status/1234567890",
+    "https://x.com/@some_user",
+    "https://www.x.com/some_user",
+    "https://twitter.com/some_user",
+    "https://mobile.twitter.com/some_user",
+    "x.com/some_user",
+    "@some_user",
+    "some_user",
+    "some_user/",
+])
+def test_x_user_id_from_any_user_address(value):
+    assert extract_x_id(value) == "some_user"
+
+
+def test_x_numeric_id_is_returned_as_is():
+    assert extract_x_id("1234567890") == "1234567890"
+
+
+@pytest.mark.parametrize("value", [
+    "",
+    "@",
+    "https://x.com",
+    "https://x.com/?s=21",
+    "https://x.com/i/spaces/1abcDEF",
+    "https://x.com/i/broadcasts/1abcDEF",
+    "https://twitter.com/i/events/1",
+    "https://x.com/home",
+    "https://x.com/search?q=some_user",
+    "https://x.com/hashtag/rookery",
+    "https://x.com/intent/user?screen_name=some_user",
+    "https://netflix.com/some_user",
+    "https://example.com/x.com/some_user",
+    "https://x.com@example.com/some_user",
+])
+def test_x_rejects_addresses_that_are_not_users(value):
+    with pytest.raises(ValueError):
+        extract_x_id(value)
+
+
+@pytest.mark.parametrize(("value", "expected"), [
+    ("https://twitcasting.tv/some_user", "some_user"),
+    ("https://twitcasting.tv/some_user/", "some_user"),
+    ("https://twitcasting.tv/some_user/movie/123456", "some_user"),
+    ("https://twitcasting.tv/some_user/?a=1", "some_user"),
+    ("https://twitcasting.tv/some_user#live", "some_user"),
+    ("https://ja.twitcasting.tv/some_user", "some_user"),
+    ("https://twitcasting.tv/g:1234567890", "g:1234567890"),
+    ("https://twitcasting.tv/g%3A1234567890", "g:1234567890"),
+    ("twitcasting.tv/c:some_user/show", "c:some_user"),
+    ("c:some_user", "c:some_user"),
+    ("some_user", "some_user"),
+])
+def test_twitcasting_user_id(value, expected):
+    assert extract_twitcasting_id(value) == expected
+
+
+@pytest.mark.parametrize("value", [
+    "",
+    "https://twitcasting.tv",
+    "https://twitcasting.tv/",
+    "https://twitcasting.tv/developer.php",
+    "https://example.com/some_user",
+    "https://nottwitcasting.tv/some_user",
+])
+def test_twitcasting_rejects_addresses_that_are_not_users(value):
+    with pytest.raises(ValueError):
+        extract_twitcasting_id(value)
+
+
+@pytest.mark.parametrize(("value", "expected"), [
+    ("https://www.youtube.com/@Some.Handle-1#top", "@Some.Handle-1"),
+    ("https://www.youtube.com/@Some.Handle-1/?si=a/b", "@Some.Handle-1"),
+    ("https://m.youtube.com/@Some.Handle-1/streams", "@Some.Handle-1"),
+    ("HTTPS://WWW.YOUTUBE.COM/@Some.Handle-1", "@Some.Handle-1"),
+    ("youtube.com/@Some.Handle-1", "@Some.Handle-1"),
+    # 이미 이 형태로 등록된 채널과 같은 ID여야 하므로 풀어 쓰지 않는다.
+    ("https://www.youtube.com/@%ED%95%9C%EA%B8%80", "@%ED%95%9C%EA%B8%80"),
+    ("https://www.youtube.com/channel/UC-9-kyTE8y5JhEl5xWd-R4A#a", "UC-9-kyTE8y5JhEl5xWd-R4A"),
+])
+def test_youtube_channel_id_from_any_channel_address(value, expected):
+    assert extract_youtube_id(value) == expected
+
+
+@pytest.mark.parametrize("value", [
+    "https://example.com/youtube.com/@handle",
+    "https://notyoutube.com/@handle",
+    "https://www.youtube.com/watch?v=Kw9Q5SvDNNo&u=youtube.com/@handle",
+    "https://www.youtube.com",
+])
+def test_youtube_rejects_addresses_that_are_not_channels(value):
+    with pytest.raises(ValueError):
+        extract_youtube_id(value)

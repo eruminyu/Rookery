@@ -8,7 +8,7 @@ test_api_notifications.py
 import pytest
 from fastapi.testclient import TestClient
 
-from app.core.config import get_settings
+from app.core.config import Settings, get_settings
 from app.main import app
 from app.services.notifications import KIND_LABELS
 
@@ -91,6 +91,43 @@ class TestNotificationSettingsRoundTrip:
         reread = client.get("/api/settings").json()
         assert reread["discord_mention_target"] == "@everyone"
         assert reread["discord_notify_ttl"] == 900
+
+    @pytest.mark.parametrize("cleared", ["", "   "])
+    def test_empty_channel_id_is_cleared_and_missing_one_is_kept(self, client, tmp_path, cleared):
+        client.put("/api/settings/discord", json={
+            "discord_notification_channel_id": "111",
+            "discord_command_channel_id": "222",
+        })
+        client.put("/api/settings/discord", json={"discord_notify_ttl": 900})
+        assert client.get("/api/settings").json()["discord_notification_channel_id"] == "111"
+
+        saved = client.put(
+            "/api/settings/discord", json={"discord_notification_channel_id": cleared}
+        ).json()["settings"]
+        reread = client.get("/api/settings").json()
+
+        for settings in (saved, reread):
+            assert settings["discord_notification_channel_id"] is None
+            assert settings["discord_command_channel_id"] == "222"
+
+        restarted = Settings(_env_file=str(tmp_path / ".env"))
+        assert not restarted.discord_notification_channel_id
+        assert restarted.discord_command_channel_id == "222"
+
+    def test_clearing_the_channel_turns_the_bot_transport_off(self, client):
+        pytest.importorskip("discord")
+
+        def bot_configured() -> bool:
+            transports = client.get("/api/settings/discord/status").json()["transports"]
+            return next(t["configured"] for t in transports if t["name"] == "discord_bot")
+
+        client.put("/api/settings/discord", json={
+            "discord_bot_token": "fake-token", "discord_notification_channel_id": "111",
+        })
+        assert bot_configured() is True
+
+        client.put("/api/settings/discord", json={"discord_notification_channel_id": ""})
+        assert bot_configured() is False
 
     def test_rejects_non_https_webhook(self, client):
         resp = client.put(

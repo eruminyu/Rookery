@@ -1,10 +1,14 @@
 """화면·알림·로그로 나가는 오류 문구 테스트."""
 
+import logging
+import sys
+
 import httpx
 import pytest
 
 from app.core.config import get_settings
 from app.core.errors import describe_error, describe_output, mask_secrets
+from app.core.logger import _attach_uvicorn_logging, _make_formatter, setup_logger
 
 
 def _http_error(status: int) -> httpx.HTTPStatusError:
@@ -31,6 +35,55 @@ class TestMaskSecrets:
     def test_short_values_do_not_erase_ordinary_text(self):
         get_settings().nid_aut = "a"
         assert mask_secrets("a channel is live") == "a channel is live"
+
+
+class TestLogs:
+    def test_traceback_does_not_leak_cookies(self):
+        """httpx는 헤더에 쓸 수 없는 문자가 있으면 헤더 값 전체를 예외 문구에 담는다."""
+        get_settings().nid_aut = "saved-aut-value"
+        try:
+            raise httpx.LocalProtocolError(
+                "Illegal header value b'NID_AUT=saved-aut-value; NID_SES=other-ses-value\\n'"
+            )
+        except httpx.LocalProtocolError:
+            record = logging.LogRecord(
+                "chzzk", logging.ERROR, __file__, 1, "조회 실패: %s", ("saved-aut-value",), sys.exc_info()
+            )
+
+        text = _make_formatter().format(record)
+
+        assert "Traceback" in text and "조회 실패" in text
+        assert "saved-aut-value" not in text
+        assert "other-ses-value" not in text
+
+    def test_every_handler_hides_secrets(self, tmp_path, monkeypatch):
+        """앱과 같은 방법으로 만든 로거는 콘솔, 파일, uvicorn 어디에서도 비밀값을 가린다."""
+        uvicorn_loggers = [logging.getLogger(name) for name in ("uvicorn", "uvicorn.access")]
+        for uvicorn_logger in uvicorn_loggers:
+            monkeypatch.setattr(uvicorn_logger, "handlers", [])
+        monkeypatch.setattr(logging, "raiseExceptions", logging.raiseExceptions)
+
+        target = setup_logger("chzzk-handler-test", log_dir=str(tmp_path))
+        _attach_uvicorn_logging(target)
+        try:
+            handlers = [h for source in (target, *uvicorn_loggers) for h in source.handlers]
+            assert len(handlers) == 5, "콘솔과 파일, 그 둘을 함께 쓰는 uvicorn, 접근 로그"
+            assert all(type(h.formatter) is type(_make_formatter()) for h in handlers)
+        finally:
+            for handler in target.handlers:
+                handler.close()
+            target.handlers.clear()
+
+
+    def test_unusable_folder_does_not_stop_the_app(self, tmp_path):
+        blocked = tmp_path / "logs"
+        blocked.touch()  # 같은 이름의 파일이 있어 폴더를 만들 수 없다.
+
+        target = setup_logger("chzzk-blocked-test", log_dir=str(blocked))
+        try:
+            assert len(target.handlers) == 1, "콘솔에는 계속 기록해야 한다."
+        finally:
+            target.handlers.clear()
 
 
 class TestDescribeError:

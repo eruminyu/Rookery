@@ -14,11 +14,13 @@ from pathlib import Path
 from typing import Optional
 
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
+from app.api.settings._shared import env_write_errors, reject_unsavable_text
 from app.core.config import get_settings
 from app.core.logger import logger
 from app.core.utils import _get_env_path, update_env_file as _update_env_file
+from app.engine.auth import clean_cookie
 
 router = APIRouter(prefix="/api/setup", tags=["Setup"])
 
@@ -38,6 +40,8 @@ def is_setup_complete() -> bool:
 
 class SetupCompleteRequest(BaseModel):
     """초기 설정 완료 요청."""
+
+    model_config = ConfigDict(str_strip_whitespace=True)
 
     # Step 1: 기본 설정
     download_dir: str = Field(..., description="녹화 저장 경로")
@@ -71,6 +75,7 @@ async def complete_setup(req: SetupCompleteRequest):
     VALID_FORMATS = {"ts", "mp4", "mkv"}
     VALID_QUALITIES = {"best", "1080p", "720p", "480p"}
 
+    reject_unsavable_text(req)
     fmt = req.live_format.lower()
     quality = req.recording_quality.lower()
 
@@ -78,6 +83,12 @@ async def complete_setup(req: SetupCompleteRequest):
         raise HTTPException(status_code=400, detail=f"지원하지 않는 포맷: {fmt}")
     if quality not in VALID_QUALITIES:
         raise HTTPException(status_code=400, detail=f"지원하지 않는 품질: {quality}")
+
+    try:
+        nid_aut = clean_cookie("NID_AUT", req.nid_aut)
+        nid_ses = clean_cookie("NID_SES", req.nid_ses)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
     download_dir = req.download_dir
 
@@ -91,27 +102,28 @@ async def complete_setup(req: SetupCompleteRequest):
         "LIVE_FORMAT": fmt,
         "RECORDING_QUALITY": quality,
     }
-    if req.nid_aut and req.nid_ses:
-        env_updates["NID_AUT"] = str(req.nid_aut)
-        env_updates["NID_SES"] = str(req.nid_ses)
+    if nid_aut and nid_ses:
+        env_updates["NID_AUT"] = nid_aut
+        env_updates["NID_SES"] = nid_ses
 
-    _update_env_file(env_updates)
+    with env_write_errors(applied=False):
+        _update_env_file(env_updates)
 
     # in-memory 설정 즉시 반영
     settings = get_settings()
     settings.download_dir = download_dir
     settings.live_format = fmt
     settings.recording_quality = quality
-    if req.nid_aut and req.nid_ses:
-        settings.nid_aut = req.nid_aut
-        settings.nid_ses = req.nid_ses
+    if nid_aut and nid_ses:
+        settings.nid_aut = nid_aut
+        settings.nid_ses = nid_ses
 
     # RecorderService의 AuthManager 인스턴스도 즉시 업데이트
-    if req.nid_aut and req.nid_ses:
+    if nid_aut and nid_ses:
         try:
             from app.main import get_recorder_service
             service = get_recorder_service()
-            service.update_cookies(req.nid_aut, req.nid_ses)
+            service.update_cookies(nid_aut, nid_ses)
         except Exception:
             pass  # 서비스 미초기화 상태면 무시 (Settings에 이미 반영됨)
 

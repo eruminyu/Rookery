@@ -3,11 +3,14 @@ test_auth.py
 쿠키 파싱, 헤더 생성, yt-dlp 쿠키 빌드 테스트
 """
 
+import errno
+import os
 from pathlib import Path
 from unittest.mock import patch
 import pytest
+from fastapi.testclient import TestClient
 from app.engine.auth import AuthManager, ChzzkCookies
-from app.core.config import Settings
+from app.core.config import Settings, get_settings
 
 
 class TestChzzkCookies:
@@ -183,3 +186,146 @@ class TestAuthManager:
             assert auth._nid_ses == "new_ses"
             assert auth.is_authenticated is True
             mock_update.assert_called_once()
+
+
+#: 헤더로 쓸 수 없는 쿠키 값. 실제 쿠키가 아닌 가짜 값이다.
+UNUSABLE_COOKIES = ["fake값", "fake cookie", "fake\ncookie", "fake\tcookie", "fake;cookie", "fake\x00", "fake\u200b"]
+
+
+class TestCookieInput:
+    """화면에서 입력하거나 .env에 적은 쿠키 값의 처리"""
+
+    @pytest.fixture
+    def env_path(self, tmp_path: Path) -> Path:
+        path = tmp_path / ".env"
+        path.write_text("NID_AUT=old_aut\nNID_SES=old_ses\n", encoding="utf-8")
+        return path
+
+    @pytest.fixture
+    def auth(self, env_path: Path) -> AuthManager:
+        return AuthManager(nid_aut="old_aut", nid_ses="old_ses")
+
+    @staticmethod
+    def _saved(env_path: Path) -> tuple:
+        saved = Settings(_env_file=str(env_path))
+        return saved.nid_aut or "", saved.nid_ses or ""
+
+    @pytest.mark.parametrize(("aut", "ses", "expected"), [
+        ("new_aut", "", ("new_aut", "old_ses")),
+        ("", "new_ses", ("old_aut", "new_ses")),
+        ("  \n", "new_ses", ("old_aut", "new_ses")),
+        ("", "", ("", "")),
+        (" ", "\n", ("", "")),
+        (" new_aut\n", "\r\nnew_ses ", ("new_aut", "new_ses")),
+    ])
+    def test_update_keeps_the_cookie_left_empty(self, auth, env_path, aut, ses, expected):
+        """한쪽만 비었으면 기존 값을 유지하고, 둘 다 비었을 때만 지운다"""
+        auth.update_cookies(nid_aut=aut, nid_ses=ses)
+
+        settings = get_settings()
+        assert (auth._nid_aut or "", auth._nid_ses or "") == expected
+        assert (settings.nid_aut or "", settings.nid_ses or "") == expected
+        assert self._saved(env_path) == expected
+        assert auth.is_authenticated is all(expected)
+
+    @pytest.mark.parametrize("bad", UNUSABLE_COOKIES)
+    def test_update_rejects_unusable_value_without_echoing_it(self, auth, env_path, bad):
+        with pytest.raises(ValueError) as exc:
+            auth.update_cookies(nid_aut="new_aut", nid_ses=bad)
+
+        assert "NID_SES" in str(exc.value)
+        assert "fake" not in str(exc.value)
+        assert (auth._nid_aut, auth._nid_ses) == ("old_aut", "old_ses")
+        assert self._saved(env_path) == ("old_aut", "old_ses")
+
+    def test_whitespace_in_env_does_not_break_requests(self, env_path):
+        """끝 공백이 든 Cookie 헤더는 h11이 거부하며, 그 오류 문구에 쿠키 원문이 들어간다"""
+        import h11
+
+        env_path.write_text("NID_AUT=' fake_aut '\nNID_SES=\"fake_ses\\n\"\n", encoding="utf-8")
+        with patch("app.engine.auth.get_settings", return_value=Settings(_env_file=str(env_path))):
+            headers = AuthManager().get_http_headers()
+
+        assert headers["Cookie"] == "NID_AUT=fake_aut; NID_SES=fake_ses"
+        h11.Request(method="GET", target="/", headers=[("Host", "localhost"), ("Cookie", headers["Cookie"])])
+
+    @pytest.mark.parametrize("bad", UNUSABLE_COOKIES)
+    def test_unusable_value_in_env_falls_back_to_anonymous(self, caplog, bad):
+        """쓸 수 없는 쿠키 때문에 녹화까지 멈추지 않도록 비로그인으로 동작한다"""
+        with patch("app.engine.auth.get_settings", return_value=Settings(nid_aut="fake_aut", nid_ses=bad)):
+            auth = AuthManager()
+
+        assert auth.is_authenticated is False
+        assert "Cookie" not in auth.get_http_headers()
+        assert "NID_SES" in caplog.text
+        assert "fake" not in caplog.text
+
+
+class TestCookieApi:
+    """쿠키 저장 API"""
+
+    @pytest.fixture
+    def client(self, tmp_path, monkeypatch):
+        import app.main as main_mod
+        from app.services.recorder import RecorderService
+
+        (tmp_path / ".env").write_text("NID_AUT=old_aut\nNID_SES=old_ses\n", encoding="utf-8")
+        # VOD 엔진까지 띄우지 않고 쿠키 처리만 실제 서비스 코드로 돌린다.
+        service = RecorderService.__new__(RecorderService)
+        service._auth = AuthManager(nid_aut="old_aut", nid_ses="old_ses")
+        monkeypatch.setattr(main_mod, "get_recorder_service", lambda: service)
+        client = TestClient(main_mod.app)
+        client.auth_manager = service._auth
+        return client
+
+    @pytest.mark.parametrize(("aut", "ses", "authenticated"), [
+        ("new_aut", "", True),
+        ("", "", False),
+    ])
+    def test_update_reports_real_login_state(self, client, aut, ses, authenticated):
+        resp = client.put("/api/settings/cookies", json={"nid_aut": aut, "nid_ses": ses})
+
+        assert resp.status_code == 200
+        assert resp.json()["authenticated"] is authenticated
+        assert client.auth_manager.is_authenticated is authenticated
+
+    @pytest.mark.parametrize("bad", UNUSABLE_COOKIES)
+    def test_unusable_value_is_rejected_with_guidance(self, client, bad):
+        resp = client.put("/api/settings/cookies", json={"nid_aut": "new_aut", "nid_ses": bad})
+
+        assert resp.status_code == 400
+        assert "NID_SES" in resp.json()["detail"]
+        assert "fake" not in resp.text
+        assert client.auth_manager._nid_ses == "old_ses"
+
+    def test_env_write_failure_is_reported(self, client, monkeypatch):
+        def disk_full(*_args):
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+        monkeypatch.setattr(os, "fsync", disk_full)
+        resp = client.put("/api/settings/cookies", json={"nid_aut": "new_aut", "nid_ses": "new_ses"})
+
+        assert resp.status_code == 500
+        assert ".env" in resp.json()["detail"]
+
+    @pytest.mark.parametrize("bad", UNUSABLE_COOKIES)
+    def test_setup_wizard_rejects_unusable_value(self, client, tmp_path, bad):
+        resp = client.post(
+            "/api/setup/complete",
+            json={"download_dir": str(tmp_path / "rec"), "nid_aut": "new_aut", "nid_ses": bad},
+        )
+
+        assert resp.status_code == 400
+        assert "fake" not in resp.text
+        assert not (tmp_path / "rec").exists()
+
+    def test_setup_wizard_saves_trimmed_cookies(self, client, tmp_path):
+        resp = client.post(
+            "/api/setup/complete",
+            json={"download_dir": str(tmp_path / "rec"), "nid_aut": " new_aut\n", "nid_ses": " new_ses "},
+        )
+
+        assert resp.status_code == 200
+        assert (client.auth_manager._nid_aut, client.auth_manager._nid_ses) == ("new_aut", "new_ses")
+        assert (get_settings().nid_aut, get_settings().nid_ses) == ("new_aut", "new_ses")
+        assert "NID_AUT=new_aut\nNID_SES=new_ses\n" in (tmp_path / ".env").read_text(encoding="utf-8")

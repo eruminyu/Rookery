@@ -52,9 +52,11 @@ def restore_settings():
 
     yield
 
-    for key, value in snapshot.items():
-        try:
-            setattr(settings, key, value)
-        except (AttributeError, ValueError):
-            # 계산된 속성 등 되돌릴 수 없는 항목은 건너뛴다.
-            pass
+    # 인증 저장 API는 get_settings 캐시를 비운다. 그 뒤에 만들어진 인스턴스도 되돌려야 한다.
+    for target in (settings, get_settings()):
+        for key, value in snapshot.items():
+            try:
+                setattr(target, key, value)
+            except (AttributeError, ValueError):
+                # 계산된 속성 등 되돌릴 수 없는 항목은 건너뛴다.
+                pass
