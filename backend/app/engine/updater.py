@@ -5,11 +5,17 @@ GitHub API를 통해 주기적으로 최신 릴리즈를 확인하고,
 """
 
 import asyncio
+import re
+import sys
 import httpx
-from datetime import datetime
+from datetime import date, datetime
+from pathlib import Path
 from typing import Optional
 
+from app.core.config import get_settings
+from app.core.errors import describe_error, describe_output
 from app.core.logger import logger
+from app.core.process import run_captured
 from app.version import __version__
 from app.services.notifications import NotificationKind, NotificationService
 
@@ -21,13 +27,15 @@ class UpdaterService:
     """업데이트를 주기적으로 체크하는 백그라운드 서비스"""
     
     _CHECK_INTERVAL = 86400  # 24시간마다 체크
+    _YTDLP_MAX_AGE_DAYS = 30
     
     def __init__(self, notifier: Optional[NotificationService] = None):
         self._notifier = notifier
         self._running = False
         self._task: Optional[asyncio.Task] = None
         self._cached_update_info: Optional[dict] = None
-        self._last_checked_at: Optional[datetime] = None
+        # 마지막 확인이 실패한 이유. 실패를 알리지 않으면 화면에는 '최신 버전'으로 보인다.
+        self._check_error: Optional[str] = None
         
         # 최신 버전을 이미 알렸는지 추적 (중복 알림 방지)
         self._notified_versions: set[str] = set()
@@ -72,36 +80,31 @@ class UpdaterService:
                     "download_url": html_url,
                     "checked_at": datetime.now().isoformat()
                 }
-                self._last_checked_at = datetime.now()
+                self._check_error = None
                 
                 # 새 버전 발견 & 알림 보낸 적 없으면 알림 발송
                 if has_update and latest_version not in self._notified_versions:
                     self._notify_update(latest_version, release_notes, html_url)
                     self._notified_versions.add(latest_version)
                     
-                return self._cached_update_info
             elif response.status_code == 404:
                 # 릴리즈가 아직 하나도 없는 경우
                 logger.info("GitHub에 아직 릴리즈가 없습니다.")
+                self._check_error = None
             else:
                 logger.error(f"GitHub API 호출 실패 (Status: {response.status_code})")
+                self._check_error = (
+                    "GitHub 요청 한도를 넘었습니다. 잠시 후 다시 확인해주세요."
+                    if response.status_code in (403, 429)
+                    else f"GitHub가 HTTP {response.status_code} 오류로 응답했습니다."
+                )
                 
         except Exception as e:
             logger.error(f"업데이트 확인 중 오류 발생: {e}")
+            self._check_error = describe_error(e)
             
         # 오류 발생 시 기존 캐시 반환 또는 기본값
-        if self._cached_update_info:
-            return self._cached_update_info
-            
-        return {
-            "current_version": __version__,
-            "latest_version": __version__,
-            "has_update": False,
-            "release_notes": "",
-            "published_at": "",
-            "download_url": f"https://github.com/{GITHUB_REPO}/releases",
-            "checked_at": datetime.now().isoformat() if self._last_checked_at else None
-        }
+        return self.get_cached_info()
 
     def _notify_update(self, latest_version: str, release_notes: str, html_url: str) -> None:
         """신규 업데이트 알림을 큐에 넣는다."""
@@ -125,6 +128,42 @@ class UpdaterService:
         )
         logger.info(f"v{latest_version} 업데이트 알림을 큐에 넣었습니다.")
 
+    async def refresh_ytdlp(self) -> None:
+        """exe 옆에 내려받아 둔 yt-dlp.exe가 오래됐으면 최신 버전으로 바꾼다.
+
+        방송 사이트가 바뀌면 오래된 yt-dlp는 라이브 주소를 찾지 못해 녹화가 시작되지 않는다.
+        yt-dlp의 자체 업데이트는 새 파일을 검증한 뒤 바꾸므로, 실패해도 쓰던 것이 남는다.
+        """
+        if not getattr(sys, "frozen", False):
+            return
+        try:
+            path = Path(get_settings().resolve_ytdlp_path())
+        except FileNotFoundError:
+            return
+        if path.parent != Path(sys.executable).parent / "bin":
+            return  # PATH에 따로 설치한 것은 사용자가 관리한다.
+
+        command = (str(path), "--ignore-config")
+        try:
+            _, before, _ = await run_captured(*command, "--version", timeout=60)
+            released = re.match(r"(\d{4})\.(\d{1,2})\.(\d{1,2})", before)
+            if released is None:
+                logger.warning(f"yt-dlp 버전을 확인하지 못했습니다: {path}")
+                return
+            if (date.today() - date(*map(int, released.groups()))).days < self._YTDLP_MAX_AGE_DAYS:
+                return
+
+            logger.info(f"yt-dlp({before.strip()})가 오래되어 최신 버전으로 업데이트합니다...")
+            code, _, errors = await run_captured(*command, "--update", timeout=600)
+            if code:
+                reason = describe_output(errors, "ERROR:") or f"종료 코드 {code}"
+                logger.warning(f"yt-dlp를 업데이트하지 못해 쓰던 버전을 계속 씁니다: {reason}")
+                return
+            _, after, _ = await run_captured(*command, "--version", timeout=60)
+            logger.info(f"✅ yt-dlp 버전: {before.strip()} → {after.strip()}")
+        except (OSError, ValueError, asyncio.TimeoutError) as e:
+            logger.warning(f"yt-dlp를 업데이트하지 못해 쓰던 버전을 계속 씁니다: {describe_error(e)}")
+
     async def _update_loop(self):
         """주기적으로 업데이트를 확인하는 백그라운드 루프"""
         # 앱 시작 직후에는 5초 정도 대기 후 첫 체크 (다른 초기화 완료 대기)
@@ -133,6 +172,7 @@ class UpdaterService:
         while self._running:
             try:
                 await self.check_update_now()
+                await self.refresh_ytdlp()
             except asyncio.CancelledError:
                 break
             except Exception as e:
@@ -147,7 +187,7 @@ class UpdaterService:
     def get_cached_info(self) -> dict:
         """가장 최근에 확인된 업데이트 정보를 반환한다. 없으면 즉시 동기 검사 불가하므로 기본값 반환."""
         if self._cached_update_info:
-            return self._cached_update_info
+            return {**self._cached_update_info, "check_error": self._check_error}
             
         return {
             "current_version": __version__,
@@ -156,7 +196,8 @@ class UpdaterService:
             "release_notes": "",
             "published_at": "",
             "download_url": f"https://github.com/{GITHUB_REPO}/releases",
-            "checked_at": None
+            "checked_at": None,
+            "check_error": self._check_error,
         }
 
     async def start(self):

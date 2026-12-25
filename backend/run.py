@@ -56,23 +56,13 @@ def _check_python_version() -> bool:
 
 
 def _find_ytdlp() -> str | None:
-    """yt-dlp 실행 파일을 탐색한다.
+    """앱이 실제로 쓰게 될 yt-dlp를 찾는다. 여기서 순서를 따로 정하면 안내와 실제가 달라진다."""
+    from app.core.config import get_settings
 
-    탐색 순서:
-        1. exe 옆 bin/yt-dlp.exe (배포 번들용)
-        2. 시스템 PATH
-    """
-    if IS_FROZEN:
-        bundle_dir = Path(sys.executable).parent
-    else:
-        bundle_dir = Path(__file__).resolve().parent.parent
-
-    for fname in ("yt-dlp.exe", "yt-dlp"):
-        p = bundle_dir / "bin" / fname
-        if p.is_file():
-            return str(p)
-
-    return shutil.which("yt-dlp")
+    try:
+        return get_settings().resolve_ytdlp_path()
+    except FileNotFoundError:
+        return None
 
 
 def _download_ytdlp(bin_dir: Path) -> str | None:
