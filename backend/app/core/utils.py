@@ -161,6 +161,24 @@ def clean_filename(name: str, max_length: int = 150) -> str:
     return cleaned
 
 
+def reserve_path(path: Path) -> Path:
+    """다른 파일과 겹치지 않는 경로를 골라 빈 파일로 선점한다.
+
+    ffmpeg는 묻지 않고 덮어쓰고, POSIX의 이름 바꾸기도 마찬가지다. 같은 이름의 다른 영상이
+    사라지지 않게 " (2)"를 붙여 피한다. 확인과 생성을 한 번에 해야 동시에 시작한 작업끼리
+    같은 이름을 고르지 않는다.
+    """
+    candidate = path
+    number = 1
+    while True:
+        try:
+            candidate.touch(exist_ok=False)
+            return candidate
+        except FileExistsError:
+            number += 1
+            candidate = path.with_name(f"{path.stem} ({number}){path.suffix}")
+
+
 def update_env_file(updates: dict[str, str]) -> None:
     """updates 딕셔너리의 키-값을 .env 파일에 반영한다.
 

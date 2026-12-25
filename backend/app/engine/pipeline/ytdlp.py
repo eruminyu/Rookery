@@ -14,7 +14,7 @@ from app.core.config import get_settings
 from app.core.errors import describe_output
 from app.core.logger import logger
 from app.core.process import SPAWN_OPTIONS, drain, kill_tree, run_captured
-from app.core.utils import ffmpeg_supports_extension_picky
+from app.core.utils import ffmpeg_supports_extension_picky, reserve_path
 
 from app.engine.pipeline.meter import TransferMeter
 from app.engine.pipeline.state import RecordingState
@@ -195,7 +195,7 @@ class YtdlpLivePipeline:
             )
 
             # ── Phase 2: ffmpeg으로 직접 녹화 ──
-            output_file = self._reserve_output(output_file)
+            output_file = reserve_path(output_file)
             self._output_path = str(output_file)
             cmd = self._build_ffmpeg_command(
                 ffmpeg_path, streams, use_stream_cookies, output_file
@@ -320,23 +320,6 @@ class YtdlpLivePipeline:
         return " ".join(
             "***" if i and cmd[i - 1] == "-cookies" else arg for i, arg in enumerate(cmd)
         )
-
-    @staticmethod
-    def _reserve_output(path: Path) -> Path:
-        """다른 녹화와 겹치지 않는 경로를 골라 빈 파일로 선점한다.
-
-        파일명은 분 단위라 같은 분에 다시 시작하거나, 같은 제목의 방송을 두 플랫폼에서
-        동시에 녹화하면 이름이 같아진다. ffmpeg는 묻지 않고 덮어쓰므로 앞 녹화가 사라진다.
-        """
-        candidate = path
-        number = 1
-        while True:
-            try:
-                candidate.touch(exist_ok=False)
-                return candidate
-            except FileExistsError:
-                number += 1
-                candidate = path.with_name(f"{path.stem} ({number}){path.suffix}")
 
     def _discard_empty_output(self) -> None:
         """아무것도 받지 못한 빈 파일을 지운다."""

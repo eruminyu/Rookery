@@ -7,10 +7,13 @@ yt-dlp를 사용하여 치지직 VOD/클립을 다운로드한다.
 from __future__ import annotations
 
 import asyncio
-import json
+import gc
+import glob
 import re
 import threading
+import traceback
 import uuid
+from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
@@ -20,10 +23,14 @@ from typing import TYPE_CHECKING, Any, Callable, Optional
 import httpx
 
 from app.core.config import get_settings
+from app.core.errors import describe_error, describe_output
 from app.core.http import USER_AGENT, get_http_client
 from app.core.logger import logger
+from app.core.process import SPAWN_OPTIONS, drain, kill_tree
+from app.core.utils import clean_filename, reserve_path
 from app.engine.auth import AuthManager
 from app.engine.twitcasting import borrow_cookie_file, explain_unplayable, is_twitcasting_url
+from app.engine.vod_worker import DownloadSlots, ProcessGroup, run_in_worker
 from app.engine.youtube_cookies import explain_youtube_unplayable, is_youtube_url
 
 # ── yt-dlp DASH MPD 파서 멍키패치 ──────────────────────────────
@@ -286,6 +293,17 @@ class VodDownloadState(str, Enum):
     COMPLETED = "completed"
     ERROR = "error"
     CANCELLING = "cancelling"
+    CANCELLED = "cancelled"
+
+
+#: 더 진행되지 않는 상태. 다시 받거나 목록에서 정리할 수 있다.
+_FINISHED_STATES = (
+    VodDownloadState.COMPLETED,
+    VodDownloadState.ERROR,
+    VodDownloadState.CANCELLED,
+)
+
+_INTERRUPTED_MESSAGE = "앱이 종료되어 중단되었습니다. 다시 다운로드해 주세요."
 
 
 @dataclass
@@ -318,8 +336,15 @@ class VodDownloadTask:
 
     # 제어 플래그 (각 작업별 독립)
     cancel_flag: bool = False
+    # 앱이 종료되어 멈추는 경우. 사용자가 취소한 것과 달리 받던 파일을 남긴다.
+    interrupted: bool = False
+    # 자리를 얻어 실제로 받는 중인지. 줄을 서거나 재시도를 쉬는 동안은 False다.
+    attempting: bool = False
     pause_event: threading.Event = field(default_factory=threading.Event)
     download_task: Optional[asyncio.Task] = None
+    processes: ProcessGroup = field(default_factory=ProcessGroup)
+    # 이번 작업이 직접 쓴 파일. 취소하면 지운다.
+    partial_files: set[str] = field(default_factory=set)
 
     def __post_init__(self) -> None:
         self.pause_event.set()  # 초기 상태: 일시정지 아님
@@ -345,12 +370,7 @@ class VodEngine:
         self._tasks: dict[str, VodDownloadTask] = {}
         self._notifier = notifier
         self._repo = repo or VodRepository()
-
-
-        # 설정에서 동시 다운로드 개수 가져오기
-        settings = get_settings()
-        self._max_concurrent = settings.vod_max_concurrent
-        self._semaphore = asyncio.Semaphore(self._max_concurrent)
+        self._semaphore = DownloadSlots(lambda: max(1, get_settings().vod_max_concurrent))
 
         self._load_history()
 
@@ -403,32 +423,44 @@ class VodEngine:
         return "chzzk.naver.com" in url or "apis.naver.com/neonplayer/" in url
 
     def _is_x_spaces_url(self, url: str) -> bool:
-        """X Spaces / Periscope CDN URL인지 확인."""
-        return "pscp.tv" in url or "video.pscp.tv" in url or "x.com/i/spaces" in url
+        """X Spaces 재생목록(CDN) URL인지 확인.
+
+        x.com/i/spaces/... 같은 페이지 주소는 재생목록이 아니라 yt-dlp가 풀어야 한다.
+        """
+        return "pscp.tv" in url
 
     def _build_ytdlp_options(
         self,
         task: VodDownloadTask,
         progress_callback: Optional[Callable[[dict], None]] = None,
         cookie_file: Optional[str] = None,
+        url: Optional[str] = None,
     ) -> dict[str, Any]:
         """yt-dlp 옵션 딕셔너리를 구성한다.
 
         cookie_file은 빌려받은 임시 사본이어야 한다. yt-dlp가 끝날 때 이 파일을 다시 쓴다.
+        url은 실제로 받을 주소가 작업에 적힌 주소와 다를 때(클립) 넘긴다.
         """
         settings = get_settings()
+        url = url or task.url
         ffmpeg_path = settings.resolve_ffmpeg_path()
         ffmpeg_dir = str(Path(ffmpeg_path).parent)
 
+        # 제목이 같아도 다른 영상이면 기존 파일로 오인해 건너뛰지 않도록 구분한다.
+        name = "[%(uploader,channel)s] %(title)s [%(extractor_key)s-%(id)s].%(ext)s"
+        if url != task.url:
+            # 클립의 재생 주소에는 긴 키가 붙어 있어 이 주소로 지은 이름은 200자를 넘는다.
+            # Windows에서는 저장 폴더 경로가 45자만 돼도 파일을 만들지 못하므로, 짧은 이름으로
+            # 받고 끝난 뒤에 제목으로 바꾼다.
+            name = f"{task.task_id}.%(ext)s"
+
         opts: dict[str, Any] = {
             "format": self._QUALITY_MAP.get(task.quality, task.quality),
-            # 제목이 같아도 다른 영상이면 기존 파일로 오인해 건너뛰지 않도록 구분한다.
-            "outtmpl": str(
-                Path(task.output_dir)
-                / "[%(uploader,channel)s] %(title)s [%(extractor_key)s-%(id)s].%(ext)s"
-            ),
+            "outtmpl": str(Path(task.output_dir) / name),
             "merge_output_format": settings.vod_format,
             "ffmpeg_location": ffmpeg_dir,
+            # 재생목록에서 고른 영상 주소에는 목록 ID가 붙어 있다. 그 영상 하나만 받는다.
+            "noplaylist": True,
             # 장시간 다시보기에서 개별 HLS/DASH 세그먼트가 일시 지연되어도 작업 전체가
             # 바로 깨지지 않도록 세그먼트 단위 재시도와 소켓 타임아웃을 지정한다.
             "retries": 5,
@@ -442,7 +474,7 @@ class VodEngine:
         }
 
         # 치지직 URL인 경우에만 User-Agent 및 인증 쿠키 주입
-        if self._is_chzzk_url(task.url):
+        if self._is_chzzk_url(url):
             opts["http_headers"] = {"User-Agent": USER_AGENT}
             cookies = self._auth.get_cookies()
             if cookies and not cookie_file:
@@ -456,7 +488,7 @@ class VodEngine:
         # X Spaces / Periscope CDN URL인 경우 오디오 전용 포맷 강제
         # pscp.tv는 오디오 전용 HLS — "best"로 요청하면 video+audio 조합 포맷을 찾다가
         # 빈 파일 반환. "bestaudio/best"로 오버라이드해야 정상 다운로드됨.
-        if self._is_x_spaces_url(task.url):
+        if self._is_x_spaces_url(url):
             opts["format"] = "bestaudio/best"
             opts["merge_output_format"] = "m4a"
             opts["postprocessors"] = [{"key": "FFmpegExtractAudio", "preferredcodec": "m4a"}]
@@ -492,6 +524,11 @@ class VodEngine:
                 raise DownloadCancelledError("다운로드가 취소되었습니다.")
 
             if d.get("status") == "downloading":
+                # 전에 받아 둔 파일을 다시 쓰는 경우에는 이 상태를 거치지 않는다. 그런 파일은
+                # 여기 기록되지 않으므로 취소해도 지워지지 않는다.
+                if filename := d.get("filename"):
+                    task.partial_files.add(filename)
+
                 total = d.get("total_bytes") or d.get("total_bytes_estimate", 0)
                 downloaded = d.get("downloaded_bytes", 0)
                 if total > 0:
@@ -523,6 +560,7 @@ class VodEngine:
             "quiet": True,
             "no_warnings": True,
             "extract_flat": False,
+            "noplaylist": True,
             "js_runtimes": {"deno": {}, "node": {}},
         }
 
@@ -541,7 +579,7 @@ class VodEngine:
         with borrow_cookie_file(url) as cookie_file:
             if cookie_file:
                 opts["cookiefile"] = cookie_file
-            info: dict[str, Any] | None = await asyncio.to_thread(lambda: _extract())  # type: ignore[arg-type]
+            info: dict[str, Any] | None = await run_in_worker(_extract)
 
         if not info:
             raise ValueError(f"영상 정보를 가져올 수 없습니다: {url}")
@@ -609,6 +647,7 @@ class VodEngine:
         new_tasks = {task.task_id: task}
         new_tasks.update(self._tasks)
         self._tasks = new_tasks
+        self._save_history()
 
         # 백그라운드에서 다운로드 시작
         task.download_task = asyncio.create_task(self._run_download(task.task_id))
@@ -617,22 +656,25 @@ class VodEngine:
         return task.task_id
 
     async def _run_download(self, task_id: str) -> None:
-        """실제 다운로드 실행 (세마포어로 동시 실행 제어).
+        """실제 다운로드 실행 (동시 실행 개수 제어).
 
-        슬롯은 한 번의 시도 동안만 쥐고, 재시도는 슬롯을 반납한 뒤에 다시 줄을 선다.
-        asyncio.Semaphore는 재진입되지 않아서 슬롯을 쥔 채 또 얻으려 하면, 동시 개수가
-        1일 때는 첫 재시도가 자기 자신을 기다리며 멈추고, 여러 작업이 한꺼번에 실패하면
-        서로의 슬롯을 기다리며 교착된다.
+        자리는 한 번의 시도 동안만 쥐고, 재시도는 자리를 반납한 뒤에 다시 줄을 선다.
+        자리를 쥔 채 또 얻으려 하면, 동시 개수가 1일 때는 첫 재시도가 자기 자신을 기다리며
+        멈추고, 여러 작업이 한꺼번에 실패하면 서로의 자리를 기다리며 교착된다.
         """
+        task = self._tasks.get(task_id)
+        if not task:
+            logger.error(f"[{task_id}] 작업을 찾을 수 없습니다.")
+            return
+
         while True:
             async with self._semaphore:  # 동시 다운로드 제한
-                should_retry = await self._attempt_download(task_id)
+                should_retry = await self._attempt_download(task)
             if not should_retry:
                 return
 
-            task = self._tasks[task_id]
             # 일시적 오류일 가능성이 있으므로 잠시 대기 후 재시도.
-            # 슬롯은 이미 반납했으니 기다리는 동안 대기 중인 다른 다운로드가 쓸 수 있다.
+            # 자리는 이미 반납했으니 기다리는 동안 대기 중인 다른 다운로드가 쓸 수 있다.
             await asyncio.sleep(3 * task.retry_count)  # 백오프: 3초, 6초, 9초...
 
             # 진행률 초기화 후 재시도
@@ -640,14 +682,18 @@ class VodEngine:
             task.download_speed = 0.0
             task.downloaded_bytes = 0
 
-    async def _attempt_download(self, task_id: str) -> bool:
-        """슬롯을 쥔 상태에서 한 번 시도한다. 다시 시도해야 하면 True를 돌려준다."""
-        task = self._tasks.get(task_id)
-        if not task:
-            logger.error(f"[{task_id}] 작업을 찾을 수 없습니다.")
+    async def _attempt_download(self, task: VodDownloadTask) -> bool:
+        """자리를 쥔 상태에서 한 번 시도한다. 다시 시도해야 하면 True를 돌려준다."""
+        if task.cancel_flag:
+            # 줄을 서거나 재시도를 쉬는 사이에 멈췄다. 상태는 그때 정리했다.
             return False
 
-        task.state = VodDownloadState.DOWNLOADING
+        task_id = task.task_id
+        task.attempting = True
+        # 재시도를 쉬는 동안 일시정지했으면 그 상태를 지켜야 재개할 수 있다.
+        task.state = (
+            VodDownloadState.DOWNLOADING if task.pause_event.is_set() else VodDownloadState.PAUSED
+        )
         task.started_at = datetime.now()
         logger.info(f"[{task_id}] 다운로드 시작: {task.url}")
 
@@ -658,89 +704,175 @@ class VodEngine:
                 await self._download_x_spaces_replay(task_id, task)
             else:
                 await self._download_external(task_id, task)
-
-        except DownloadCancelledError:
-            task.state = VodDownloadState.IDLE
-            task.progress = 0.0
-            self._cleanup_part_file(task)
-            logger.info(f"[{task_id}] 다운로드 취소됨: {task.url}")
+            return False
 
         except asyncio.CancelledError:
-            # 서버 종료(Ctrl+C) 등으로 태스크가 취소됨 → 재시도하지 않음
-            task.state = VodDownloadState.IDLE
-            task.progress = 0.0
-            logger.info(f"[{task_id}] 다운로드 태스크 취소됨 (서버 종료): {task.url}")
+            # 앱이 종료되며 태스크가 취소됨 → 재시도하지 않음
+            if not task.cancel_flag:
+                task.interrupted = True
+            self._mark_stopped(task)
             raise  # CancelledError는 반드시 재전파
 
         except Exception as e:
-            # FFmpeg 프로세스 실패 시 처리
-            if task.cancel_flag:
-                task.state = VodDownloadState.IDLE
-                task.progress = 0.0
-                self._cleanup_part_file(task)
-                logger.info(f"[{task_id}] 다운로드 취소됨 (예외 처리): {task.url}")
-            else:
-                import traceback
-                error_msg = _strip_ansi(str(e))
+            # 멈추라는 요청으로 ffmpeg를 끝내면 다운로드 실패로 보고된다.
+            if not task.cancel_flag and not isinstance(e, DownloadCancelledError):
+                return self._handle_failure(task, e)
 
-                # 이벤트 루프가 종료 중이면 재시도하지 않음
-                loop = asyncio.get_event_loop()
-                if not loop.is_running():
-                    logger.info(f"[{task_id}] 이벤트 루프 종료 중, 재시도 중단")
-                    task.state = VodDownloadState.ERROR
-                    task.error_message = error_msg
-                    return False
+        finally:
+            task.attempting = False
 
-                if isinstance(e, NonRetryableDownloadError):
-                    logger.error(f"[{task_id}] 다운로드 불가: {error_msg}")
-                    task.error_message = error_msg
-                    task.state = VodDownloadState.ERROR
-                    self._save_history()
-                    self._notify(
-                        NotificationKind.VOD_FAILED,
-                        title="❌ VOD 다운로드 실패",
-                        description=f"제목: **{task.title if task.title != 'Unknown' else task.url}**",
-                        color="red",
-                        fields={"오류": task.error_message},
-                    )
-                    return False
-
-                task.retry_count += 1
-
-                # 재시도 가능 여부 확인
-                if task.retry_count < task.max_retries:
-                    logger.warning(
-                        f"[{task_id}] 다운로드 실패 (재시도 {task.retry_count}/{task.max_retries}): {error_msg}"
-                    )
-                    task.error_message = f"재시도 중... ({task.retry_count}/{task.max_retries}): {error_msg}"
-                    return True
-                else:
-                    # 최대 재시도 횟수 초과
-                    logger.error(f"[{task_id}] 최대 재시도 횟수 초과: {error_msg}")
-                    logger.error(f"[{task_id}] 상세 트레이스:\n{traceback.format_exc()}")
-
-                    task.error_message = f"재시도 {task.max_retries}회 실패: {error_msg}"
-                    task.state = VodDownloadState.ERROR
-                    # 에러 발생 시 이력 저장 및 실패 알림 발송
-                    self._save_history()
-                    self._notify(
-                        NotificationKind.VOD_FAILED,
-                        title="❌ VOD 다운로드 실패",
-                        description=f"제목: **{task.title if task.title != 'Unknown' else task.url}**",
-                        color="red",
-                        fields={"오류": task.error_message},
-                    )
-
+        # 예외가 사라진 뒤에 정리한다. 그 전에는 yt-dlp가 쓰던 파일이 아직 열려 있다.
+        self._mark_stopped(task)
         return False
 
-    def _cleanup_part_file(self, task: VodDownloadTask) -> None:
-        """취소 시 keep_download_parts 설정이 꺼져 있으면 미완료 .part 파일을 정리한다."""
-        if get_settings().keep_download_parts or not task.expected_part_file:
-            return
+    def _handle_failure(self, task: VodDownloadTask, error: Exception) -> bool:
+        """실패한 시도를 기록한다. 다시 시도할 만하면 True를 돌려준다."""
+        reason = _strip_ansi(describe_error(error))
+
+        if isinstance(error, NonRetryableDownloadError):
+            logger.error(f"[{task.task_id}] 다운로드 불가: {reason}")
+            self._fail(task, reason)
+            return False
+
+        task.retry_count += 1
+        if task.retry_count < task.max_retries:
+            logger.warning(
+                f"[{task.task_id}] 다운로드 실패 (재시도 {task.retry_count}/{task.max_retries}): {reason}"
+            )
+            task.error_message = f"재시도 중... ({task.retry_count}/{task.max_retries}): {reason}"
+            return True
+
+        logger.error(f"[{task.task_id}] 최대 재시도 횟수 초과: {reason}")
+        logger.error(f"[{task.task_id}] 상세 트레이스:\n{''.join(traceback.format_exception(error))}")
+        self._fail(task, f"재시도 {task.max_retries}회 실패: {reason}")
+        return False
+
+    def _fail(self, task: VodDownloadTask, message: str) -> None:
+        """작업을 실패로 끝내고 이력과 알림을 남긴다."""
+        task.state = VodDownloadState.ERROR
+        task.error_message = message
+        self._save_history()
+        self._notify(
+            NotificationKind.VOD_FAILED,
+            title="❌ VOD 다운로드 실패",
+            description=f"제목: **{task.title if task.title != 'Unknown' else task.url}**",
+            color="red",
+            fields={"오류": message},
+        )
+
+    def _complete(self, task: VodDownloadTask, filepath: str, spaces: bool = False) -> None:
+        """작업을 완료로 끝내고 이력과 알림을 남긴다."""
+        task.state = VodDownloadState.COMPLETED
+        task.completed_at = datetime.now()
+        task.output_path = filepath
+        task.progress = 100.0
+        # 재시도 끝에 성공했으면 "재시도 중" 문구가 남아 있다.
+        task.error_message = None
+        logger.info(f"[{task.task_id}] 다운로드 완료: {filepath}")
+        self._save_history()
+
         try:
-            Path(task.expected_part_file).unlink(missing_ok=True)
+            file_size = Path(filepath).stat().st_size / (1024 * 1024)
         except OSError:
-            pass
+            file_size = 0.0
+        duration = (
+            (task.completed_at - task.started_at).total_seconds() if task.started_at else 0
+        )
+        self._notify(
+            NotificationKind.VOD_COMPLETED,
+            title="📥 X Spaces 다운로드 완료" if spaces else "📥 VOD 다운로드 완료",
+            description=(
+                f"파일: **{Path(filepath).name}**" if spaces else f"제목: **{task.title}**"
+            ),
+            color="green",
+            fields={
+                **({} if spaces else {"화질": task.quality}),
+                "파일 크기": f"{file_size:.1f} MB",
+                "다운로드 시간": (
+                    f"{duration // 60:.0f}분 {duration % 60:.0f}초" if duration > 0 else "N/A"
+                ),
+                "저장 경로": filepath,
+            },
+        )
+
+    def _request_stop(self, task: VodDownloadTask) -> None:
+        """작업에 멈추라고 알린다. 받는 중이면 실제로 멈췄을 때 상태가 정해진다."""
+        task.cancel_flag = True
+        # 일시정지한 작업은 스레드가 잠들어 있어 깨워야 요청을 알아차린다.
+        task.pause_event.set()
+        # ffmpeg가 도는 동안에는 진행률 콜백이 불리지 않아 직접 끝내야 한다.
+        task.processes.kill_all()
+
+        if task.attempting:
+            task.state = VodDownloadState.CANCELLING
+        else:
+            self._mark_stopped(task)
+
+    def _mark_stopped(self, task: VodDownloadTask) -> None:
+        """멈춘 작업의 상태를 정리한다."""
+        task.download_speed = 0.0
+        if task.interrupted:
+            task.state = VodDownloadState.ERROR
+            task.error_message = _INTERRUPTED_MESSAGE
+            logger.info(f"[{task.task_id}] 앱 종료로 다운로드 중단됨: {task.url}")
+        else:
+            task.state = VodDownloadState.CANCELLED
+            task.progress = 0.0
+            task.error_message = None
+            self._cleanup_part_files(task)
+            logger.info(f"[{task.task_id}] 다운로드 취소됨: {task.url}")
+        self._save_history()
+
+    async def shutdown(self, timeout: float = 5.0) -> None:
+        """앱을 끝낼 때 진행 중인 다운로드를 모두 멈춘다.
+
+        받던 파일은 남겨 두어 다시 받을 때 이어지게 하고, 목록에는 중단된 것으로 남긴다.
+        """
+        active = [t for t in self._tasks.values() if t.state not in _FINISHED_STATES]
+        for task in active:
+            # 이미 취소 중인 작업은 사용자가 고른 대로 끝낸다.
+            if task.state != VodDownloadState.CANCELLING:
+                task.interrupted = True
+                self._request_stop(task)
+
+        running = {t.download_task for t in active if t.download_task and not t.download_task.done()}
+        attempts = {t.download_task for t in active if t.attempting and t.download_task in running}
+        if attempts:
+            await asyncio.wait(attempts, timeout=timeout)
+
+        leftover = {t for t in running if not t.done()}
+        for download in leftover:
+            download.cancel()
+        if leftover:
+            await asyncio.wait(leftover, timeout=1.0)
+
+    def _cleanup_part_files(self, task: VodDownloadTask) -> None:
+        """취소한 작업이 받던 파일을 지운다. keep_download_parts 설정이 켜져 있으면 남긴다."""
+        if get_settings().keep_download_parts:
+            return
+
+        targets = {Path(name) for name in task.partial_files}
+        bases = set(targets)
+        if task.expected_part_file:
+            # 완성된 이름의 파일은 전에 받아 둔 것일 수 있어 건드리지 않는다.
+            final = Path(task.expected_part_file.removesuffix(".part"))
+            bases.add(final)
+            targets.add(final.with_name(f"{final.stem}.temp{final.suffix}"))
+        for base in bases:
+            targets.update(base.with_name(base.name + suffix) for suffix in (".part", ".ytdl"))
+            targets.update(base.parent.glob(f"{glob.escape(base.name)}.part-Frag*"))
+        if not targets:
+            return
+
+        # yt-dlp는 중단될 때 파일을 닫지 않고 객체가 사라질 때 닫히게 둔다. Windows는 열린
+        # 파일을 지우지 못한다.
+        gc.collect()
+        for path in targets:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError as e:
+                logger.warning(f"[{task.task_id}] 받던 파일을 지우지 못했습니다: {e}")
+        task.partial_files.clear()
 
     async def _download_clip(self, task_id: str, task: VodDownloadTask) -> None:
         """치지직 클립 전용 다운로드.
@@ -754,10 +886,9 @@ class VodEngine:
         """
         import json as _json
 
-        original_url = task.url
-        match = re.search(r"/clips/([^/?#]+)", original_url)
+        match = re.search(r"/clips/([^/?#]+)", task.url)
         if not match:
-            raise RuntimeError(f"클립 URL 파싱 실패: {original_url}")
+            raise RuntimeError(f"클립 URL 파싱 실패: {task.url}")
 
         clip_id = match.group(1)
         api_url = f"https://api.chzzk.naver.com/service/v1/play-info/clip/{clip_id}"
@@ -796,67 +927,56 @@ class VodEngine:
         task.title = f"[{safe_channel}] {safe_title}"
         logger.info(f"[{task_id}] 클립 메타: channel={channel_name!r}, title={clip_title!r}")
 
-        # 재시도 시 만료된 임시 재생 URL이 아닌 원래 클립 URL로 다시 시도하도록 복원한다.
-        try:
-            # 방법 1: ABR_HLS (videoId 해시 + inKey → MPD URL)
-            video_id = content.get("videoId")
-            in_key = content.get("inKey")
-            if video_id and in_key:
-                playback_url = (
-                    f"https://apis.naver.com/neonplayer/vodplay/v1/playback/{video_id}"
-                    f"?key={in_key}&env=real&lc=en_US&cpl=en_US"
-                )
-                logger.info(f"[{task_id}] 클립 ABR_HLS 재생 URL 사용: {playback_url[:80]}...")
-                task.url = playback_url
-                await self._download_external(task_id, task)
-                # _download_external이 task.title을 yt-dlp 메타로 덮어쓰므로 복원
-                self._rename_clip_output(task_id, task, safe_channel, safe_title)
-                return
+        # 재생 URL은 곧 만료된다. 작업에 적힌 주소는 그대로 두어야 이력과 재시도가 클립 주소를 쓴다.
+        # 방법 1: ABR_HLS (videoId 해시 + inKey → MPD URL)
+        video_id = content.get("videoId")
+        in_key = content.get("inKey")
+        if video_id and in_key:
+            playback_url = (
+                f"https://apis.naver.com/neonplayer/vodplay/v1/playback/{video_id}"
+                f"?key={in_key}&env=real&lc=en_US&cpl=en_US"
+            )
+            logger.info(f"[{task_id}] 클립 ABR_HLS 재생 URL 사용: {playback_url.split('?')[0]}")
+            await self._download_external(task_id, task, url=playback_url, title=task.title)
+            return
 
-            # 방법 2: HLS (liveRewindPlaybackJson 또는 playbackJson)
-            for json_key in ("liveRewindPlaybackJson", "playbackJson"):
-                raw = content.get(json_key)
-                if not raw:
-                    continue
-                try:
-                    playback = _json.loads(raw) if isinstance(raw, str) else raw
-                except Exception:
-                    continue
-                for media in (playback.get("media") or []):
-                    hls_path = media.get("path") or ""
-                    if hls_path.startswith("http"):
-                        logger.info(f"[{task_id}] 클립 HLS URL 사용 ({json_key}): {hls_path[:80]}...")
-                        task.url = hls_path
-                        await self._download_external(task_id, task)
-                        self._rename_clip_output(task_id, task, safe_channel, safe_title)
-                        return
-        finally:
-            task.url = original_url
+        # 방법 2: HLS (liveRewindPlaybackJson 또는 playbackJson)
+        for json_key in ("liveRewindPlaybackJson", "playbackJson"):
+            raw = content.get(json_key)
+            if not raw:
+                continue
+            try:
+                playback = _json.loads(raw) if isinstance(raw, str) else raw
+            except Exception:
+                continue
+            for media in (playback.get("media") or []):
+                hls_path = media.get("path") or ""
+                if hls_path.startswith("http"):
+                    logger.info(f"[{task_id}] 클립 HLS URL 사용 ({json_key}): {hls_path.split('?')[0]}")
+                    await self._download_external(task_id, task, url=hls_path, title=task.title)
+                    return
 
         raise RuntimeError(
             f"클립 재생 URL을 추출할 수 없습니다. "
             f"content 키: {list(content.keys())}"
         )
 
-    def _rename_clip_output(
-        self, task_id: str, task: VodDownloadTask, channel: str, title: str
-    ) -> None:
-        """_download_external이 덮어쓴 task.title·output_path를 클립 메타 기반으로 복원한다."""
-        proper_title = f"[{channel}] {title}"
-        task.title = proper_title
-
-        if not task.output_path:
-            return
-        src = Path(task.output_path)
+    def _rename_output(self, task_id: str, filepath: str, title: str) -> str:
+        """받는 동안 쓴 임시 이름을 title로 바꾸고 새 경로를 돌려준다."""
+        src = Path(filepath)
         if not src.exists():
-            return
-        dst = src.parent / f"{proper_title}{src.suffix}"
+            return filepath
+        dst: Optional[Path] = None
         try:
-            src.rename(dst)
-            task.output_path = str(dst)
-            logger.info(f"[{task_id}] 클립 파일명 변경: {src.name} → {dst.name}")
-        except Exception as e:
+            dst = reserve_path(src.with_name(f"{clean_filename(title)}{src.suffix}"))
+            src.replace(dst)
+        except OSError as e:
+            if dst is not None:
+                dst.unlink(missing_ok=True)
             logger.warning(f"[{task_id}] 클립 파일명 변경 실패: {e}")
+            return filepath
+        logger.info(f"[{task_id}] 클립 파일명 변경: {src.name} → {dst.name}")
+        return str(dst)
 
     async def _download_x_spaces_replay(self, task_id: str, task: VodDownloadTask) -> None:
         """pscp.tv master_playlist.m3u8을 ffmpeg로 직접 다운로드한다.
@@ -864,8 +984,6 @@ class VodEngine:
         yt-dlp 대신 Colab 방식(playlist 파싱 → chunk URL 절대경로 재작성 → ffmpeg)을 사용.
         pscp.tv CDN의 상대경로 chunk URL 구조 때문에 yt-dlp generic HLS extractor가 실패하는 문제 해결.
         """
-        import re
-        import httpx
         from urllib.parse import urlparse
 
         settings = get_settings()
@@ -916,109 +1034,128 @@ class VodEngine:
 
         playlist_abs = '\n'.join(_abs(l) for l in playlist_text.splitlines())
 
-        # 3. 임시 .m3u8 파일 저장
-        tmp_m3u8 = Path(task.output_dir) / f"_tmp_{task_id}.m3u8"
-        tmp_m3u8.write_text(playlist_abs, encoding='utf-8')
+        self._raise_if_stopped(task)
 
-        # 4. 출력 파일명
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        output_path = Path(task.output_dir) / f"[XSpaces] {timestamp}.m4a"
-        task.title = f"[X Spaces] {timestamp}"
+        # 3. 출력 파일명. 재시도하면 같은 파일에 처음부터 다시 받는다.
+        if not task.output_path:
+            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+            task.title = f"[X Spaces] {timestamp}"
+            task.output_path = str(
+                reserve_path(Path(task.output_dir) / f"[XSpaces] {timestamp}.m4a")
+            )
+        output_path = Path(task.output_path)
         logger.info(f"[{task_id}] X Spaces ffmpeg 다운로드 시작: {output_path.name}")
 
+        # 4. 고친 목록을 임시 .m3u8 파일로 저장해 ffmpeg로 받는다.
+        tmp_m3u8 = Path(task.output_dir) / f"_tmp_{task_id}.m3u8"
         try:
-            cmd = [
-                ffmpeg_path, "-y",
+            tmp_m3u8.write_text(playlist_abs, encoding='utf-8')
+            proc = await asyncio.create_subprocess_exec(
+                ffmpeg_path, "-nostdin", "-y",
                 "-protocol_whitelist", "file,https,tls,tcp,crypto",
+                # 응답이 멈춘 조각 하나를 영원히 기다리지 않고 다음 조각으로 넘어간다.
+                "-rw_timeout", "30000000",
                 "-i", str(tmp_m3u8),
                 "-c", "copy",
                 "-vn",
                 str(output_path),
-            ]
-            proc = await asyncio.create_subprocess_exec(
-                *cmd,
                 stdout=asyncio.subprocess.DEVNULL,
                 stderr=asyncio.subprocess.PIPE,
+                **SPAWN_OPTIONS,
             )
-            _, stderr_data = await proc.communicate()
+            task.processes.add(proc)
+            try:
+                stderr = await drain(proc.stderr)
+                await proc.wait()
+            except asyncio.CancelledError:
+                await kill_tree(proc)
+                raise
 
             if proc.returncode != 0:
-                err = stderr_data.decode(errors='replace')[-500:]
-                raise RuntimeError(f"ffmpeg 오류 (code={proc.returncode}): {err}")
+                self._raise_if_stopped(task)
+                reason = describe_output(stderr) or "오류 출력이 없습니다."
+                raise RuntimeError(f"ffmpeg 오류 (code={proc.returncode}): {reason}")
 
             if not output_path.exists() or output_path.stat().st_size == 0:
                 raise RuntimeError("다운로드 완료 후 파일이 없거나 비어 있습니다.")
 
-            task.state = VodDownloadState.COMPLETED
-            task.completed_at = datetime.now()
-            task.output_path = str(output_path)
-            task.progress = 100.0
-            logger.info(f"[{task_id}] X Spaces 다운로드 완료: {output_path.name}")
-            self._save_history()
-
-            try:
-                file_size = output_path.stat().st_size / (1024 * 1024)
-            except OSError:
-                file_size = 0.0
-            duration = (
-                (task.completed_at - task.started_at).total_seconds()
-                if task.started_at
-                else 0
-            )
-            self._notify(
-                NotificationKind.VOD_COMPLETED,
-                title="📥 X Spaces 다운로드 완료",
-                description=f"파일: **{output_path.name}**",
-                color="green",
-                fields={
-                    "파일 크기": f"{file_size:.1f} MB",
-                    "다운로드 시간": f"{duration // 60:.0f}분 {duration % 60:.0f}초",
-                    "저장 경로": str(output_path),
-                },
-            )
+            self._complete(task, str(output_path), spaces=True)
+        except (DownloadCancelledError, asyncio.CancelledError):
+            # 도중에 끝낸 m4a는 재생되지 않고 이어받을 수도 없다.
+            output_path.unlink(missing_ok=True)
+            task.output_path = None
+            raise
         finally:
-            try:
-                tmp_m3u8.unlink(missing_ok=True)
-            except Exception:
-                pass
+            tmp_m3u8.unlink(missing_ok=True)
+            # 아무것도 받지 못했으면 이름을 맡아 두려고 만든 빈 파일만 남는다.
+            with suppress(OSError):
+                if output_path.stat().st_size == 0:
+                    output_path.unlink()
 
-    async def _download_external(self, task_id: str, task: VodDownloadTask) -> None:
-        """yt-dlp를 사용한 외부 URL(유튜브 등) 다운로드."""
+    @staticmethod
+    def _raise_if_stopped(task: VodDownloadTask) -> None:
+        if task.cancel_flag:
+            raise DownloadCancelledError("다운로드가 취소되었습니다.")
+
+    async def _download_external(
+        self,
+        task_id: str,
+        task: VodDownloadTask,
+        url: Optional[str] = None,
+        title: Optional[str] = None,
+    ) -> None:
+        """yt-dlp를 사용한 외부 URL(유튜브 등) 다운로드.
+
+        클립처럼 실제로 받을 주소와 제목을 따로 알아낸 경우 url과 title로 넘긴다.
+        """
+        source = url or task.url
         # 메타데이터 추출부터 실제 다운로드까지 같은 쿠키 사본을 쓰고, 끝나면 지운다.
-        with borrow_cookie_file(task.url) as cookie_file:
-            await self._download_with_ytdlp(task_id, task, cookie_file)
+        with borrow_cookie_file(source) as cookie_file:
+            filepath = await self._download_with_ytdlp(task_id, task, cookie_file, source, title)
+        if title:
+            filepath = self._rename_output(task_id, filepath, title)
+        self._complete(task, filepath)
 
     async def _download_with_ytdlp(
-        self, task_id: str, task: VodDownloadTask, cookie_file: Optional[str]
-    ) -> None:
+        self,
+        task_id: str,
+        task: VodDownloadTask,
+        cookie_file: Optional[str],
+        url: str,
+        title: Optional[str],
+    ) -> str:
+        """url을 받아 저장한 파일의 경로를 돌려준다."""
         import yt_dlp
 
         # 1. 메타데이터 추출
-        opts_info = self._build_ytdlp_options(task, progress_callback=None, cookie_file=cookie_file)
+        opts_info = self._build_ytdlp_options(
+            task, progress_callback=None, cookie_file=cookie_file, url=url
+        )
 
         def _extract_info() -> dict[str, Any] | None:
             with yt_dlp.YoutubeDL(opts_info) as ydl:
-                return ydl.extract_info(task.url, download=False)
+                return ydl.extract_info(url, download=False)
 
         try:
-            info: dict[str, Any] | None = await asyncio.to_thread(lambda: _extract_info())  # type: ignore[arg-type]
+            info: dict[str, Any] | None = await run_in_worker(_extract_info, task.processes)
         except Exception as e:
-            if is_twitcasting_url(task.url):
+            self._raise_if_stopped(task)
+            if is_twitcasting_url(url):
                 reason = await explain_unplayable(
-                    task.url, str(e), has_cookies=cookie_file is not None
+                    url, str(e), has_cookies=cookie_file is not None
                 )
                 if reason:
                     raise NonRetryableDownloadError(reason) from e
-            elif self._is_chzzk_url(task.url):
+            elif self._is_chzzk_url(url):
                 reason = await explain_chzzk_unplayable(
-                    task.url,
+                    url,
                     str(e),
                     headers=self._auth.get_http_headers(),
                     has_cookies=self._auth.is_authenticated,
                 )
                 if reason:
                     raise NonRetryableDownloadError(reason) from e
-            elif is_youtube_url(task.url):
+            elif is_youtube_url(url):
                 reason = explain_youtube_unplayable(
                     str(e), has_cookies=cookie_file is not None
                 )
@@ -1026,13 +1163,16 @@ class VodEngine:
                     raise NonRetryableDownloadError(reason) from e
             raise
 
+        # 조회하는 동안에는 진행률 콜백이 없어 취소 요청을 여기서 처음 확인한다.
+        self._raise_if_stopped(task)
         if not info:
             raise RuntimeError("영상 정보를 가져올 수 없습니다.")
 
-        vod_title = info.get("title", "Unknown")
-        uploader = info.get("uploader") or info.get("channel") or "Unknown Channel"
-        task.title = f"[{uploader}] {vod_title}"
+        if title is None:
+            uploader = info.get("uploader") or info.get("channel") or "Unknown Channel"
+            task.title = f"[{uploader}] {info.get('title', 'Unknown')}"
         logger.info(f"[{task_id}] 외부 VOD 메타데이터: {task.title}")
+        self._save_history()
 
         # 예상 파일명 저장
         with yt_dlp.YoutubeDL(opts_info) as ydl:
@@ -1044,65 +1184,18 @@ class VodEngine:
             task,
             progress_callback=self._make_progress_callback(task),
             cookie_file=cookie_file,
+            url=url,
         )
 
-        def _download() -> str | None:
+        def _download() -> str:
             with yt_dlp.YoutubeDL(opts) as ydl:
-                ydl.extract_info(task.url, download=True)
-                return expected_file
+                result = ydl.extract_info(url, download=True) or {}
+            # 라이브 제목에는 시각이 붙어 조회할 때와 이름이 달라질 수 있다. 실제로 저장한
+            # 경로를 쓰고, 재생목록처럼 알 수 없을 때만 예상 이름을 쓴다.
+            saved = result.get("requested_downloads") or [{}]
+            return saved[-1].get("filepath") or expected_file
 
-        filepath: str | None = await asyncio.to_thread(lambda: _download())  # type: ignore[arg-type]
-
-        if filepath:
-            task.state = VodDownloadState.COMPLETED
-            task.completed_at = datetime.now()
-            task.output_path = filepath
-            task.progress = 100.0
-            logger.info(f"[{task_id}] 외부 VOD 다운로드 완료: {filepath}")
-            self._save_history()
-
-            try:
-                file_size = Path(filepath).stat().st_size / (1024 * 1024)
-            except OSError:
-                file_size = 0.0
-            duration = (
-                (task.completed_at - task.started_at).total_seconds()
-                if task.started_at and task.completed_at
-                else 0
-            )
-            self._notify(
-                NotificationKind.VOD_COMPLETED,
-                title="📥 VOD 다운로드 완료",
-                description=f"제목: **{task.title}**",
-                color="green",
-                fields={
-                    "화질": task.quality,
-                    "파일 크기": f"{file_size:.1f} MB",
-                    "다운로드 시간": (
-                        f"{duration // 60:.0f}분 {duration % 60:.0f}초"
-                        if duration > 0
-                        else "N/A"
-                    ),
-                    "저장 경로": filepath,
-                },
-            )
-        else:
-            task.state = VodDownloadState.ERROR
-            task.error_message = "다운로드 결과를 확인할 수 없습니다."
-            logger.error(f"[{task_id}] {task.error_message}")
-            self._save_history()
-            self._notify(
-                NotificationKind.VOD_FAILED,
-                title="❌ VOD 다운로드 실패",
-                description=f"제목: **{task.title or task.url}**",
-                color="red",
-                fields={"오류": task.error_message},
-            )
-
-    def _clean_filename(self, name: str) -> str:
-        """파일명에서 사용할 수 없는 특수문자를 제거한다."""
-        from app.core.utils import clean_filename
-        return clean_filename(name, max_length=100)
+        return await run_in_worker(_download, task.processes)
 
     def cancel_download(self, task_id: str) -> dict[str, Any]:
         """특정 다운로드를 취소한다."""
@@ -1110,7 +1203,7 @@ class VodEngine:
         if not task:
             return {"error": "작업을 찾을 수 없습니다.", "task_id": task_id}
 
-        if task.state not in (VodDownloadState.DOWNLOADING, VodDownloadState.PAUSED):
+        if task.state in _FINISHED_STATES or task.state == VodDownloadState.CANCELLING:
             return {
                 "error": "취소할 다운로드가 없습니다.",
                 "state": task.state.value,
@@ -1118,10 +1211,7 @@ class VodEngine:
             }
 
         logger.info(f"[{task_id}] 다운로드 취소 요청...")
-        task.cancel_flag = True
-        task.state = VodDownloadState.CANCELLING
-        # 일시정지 중이면 해제해서 취소가 진행되도록
-        task.pause_event.set()
+        self._request_stop(task)
         return {
             "message": "다운로드 취소 요청됨.",
             "state": task.state.value,
@@ -1174,13 +1264,15 @@ class VodEngine:
 
 
     async def retry_download(self, task_id: str) -> str:
-        """완료/에러 상태의 작업을 재다운로드한다."""
+        """완료·실패·취소된 작업을 재다운로드한다."""
         old_task = self._tasks.get(task_id)
         if not old_task:
             raise ValueError("작업을 찾을 수 없습니다.")
 
-        if old_task.state not in (VodDownloadState.COMPLETED, VodDownloadState.ERROR):
-            raise ValueError(f"재다운로드는 완료 또는 에러 상태에서만 가능합니다. 현재 상태: {old_task.state.value}")
+        if old_task.state not in _FINISHED_STATES:
+            raise ValueError(
+                f"재다운로드는 끝나거나 취소된 작업만 가능합니다. 현재 상태: {old_task.state.value}"
+            )
 
         logger.info(f"[{task_id}] 재다운로드 요청 - URL: {old_task.url}, 화질: {old_task.quality}")
 
@@ -1254,22 +1346,23 @@ class VodEngine:
         return {"message": "작업 순서가 변경되었습니다.", "count": len(task_ids)}
 
     def clear_completed_tasks(self) -> dict[str, Any]:
-        """완료 및 에러 상태의 작업들을 일괄 삭제한다.
+        """완료·실패·취소된 작업들을 일괄 삭제한다.
 
         Returns:
             삭제된 작업 개수 및 메시지
         """
         before_count = len(self._tasks)
 
-        # 완료/에러 상태가 아닌 작업만 남김
+        # 아직 진행 중인 작업만 남김
         active_tasks = {
             tid: task
             for tid, task in self._tasks.items()
-            if task.state not in (VodDownloadState.COMPLETED, VodDownloadState.ERROR)
+            if task.state not in _FINISHED_STATES
         }
 
         deleted_count = before_count - len(active_tasks)
         self._tasks = active_tasks
+        self._save_history()
 
         logger.info(f"완료된 작업 정리: {deleted_count}개 삭제됨")
 
@@ -1349,7 +1442,7 @@ class VodEngine:
             return None
 
     def _load_history(self) -> None:
-        """저장소에서 완료/에러 상태의 작업을 복원한다."""
+        """저장소에서 작업을 복원한다. 받던 중이던 작업은 중단된 것으로 되살린다."""
         try:
             records = self._repo.list_all()
         except Exception as e:
@@ -1358,19 +1451,22 @@ class VodEngine:
 
         restored = 0
         for record in records:
-            if record.get("state") not in ("completed", "error"):
-                continue
+            state = record.get("state")
+            message = record.get("error_message")
+            if state not in ("completed", "error"):
+                # 끝나지 않은 채 저장돼 있으면 정전이나 강제 종료로 앱이 먼저 끝난 것이다.
+                state, message = "error", _INTERRUPTED_MESSAGE
             try:
                 task = VodDownloadTask(
                     task_id=record["task_id"],
                     url=record["url"],
                     title=record.get("title"),
-                    state=VodDownloadState(record["state"]),
+                    state=VodDownloadState(state),
                     progress=record.get("progress") or 0.0,
                     quality=record.get("quality") or "best",
                     output_dir=record.get("output_dir") or "",
                     output_path=record.get("output_path"),
-                    error_message=record.get("error_message"),
+                    error_message=message,
                     created_at=self._parse_dt(record.get("created_at")) or datetime.now(),
                     started_at=self._parse_dt(record.get("started_at")),
                     completed_at=self._parse_dt(record.get("completed_at")),
@@ -1386,7 +1482,7 @@ class VodEngine:
             logger.info(f"VOD 다운로드 이력 로드 완료: {restored}개")
 
     def _save_history(self) -> None:
-        """완료/에러 상태의 작업을 저장소에 반영한다."""
+        """작업 목록을 저장소에 반영한다. 취소한 작업은 다음 실행까지 남기지 않는다."""
         try:
             records = {
                 task.task_id: {
@@ -1403,7 +1499,7 @@ class VodEngine:
                     "completed_at": task.completed_at.isoformat() if task.completed_at else None,
                 }
                 for task in self._tasks.values()
-                if task.state in (VodDownloadState.COMPLETED, VodDownloadState.ERROR)
+                if task.state not in (VodDownloadState.CANCELLING, VodDownloadState.CANCELLED)
             }
             # 취소/삭제된 작업까지 반영해야 하므로 전체 교체한다.
             # 완료 작업은 보통 수십 건 수준이라 비용이 문제되지 않는다.
