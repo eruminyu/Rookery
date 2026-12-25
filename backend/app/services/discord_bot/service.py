@@ -23,6 +23,7 @@ import asyncio
 import math
 import platform
 import random
+from collections import Counter
 from typing import TYPE_CHECKING, Callable, Optional
 
 from app.core.config import get_settings
@@ -429,11 +430,15 @@ class DiscordBotService:
             if not channels:
                 return None, "📭 등록된 채널이 없습니다."
 
+            id_counts = Counter(ch["channel_id"] for ch in channels)
             lines: list[str] = []
             for ch in channels:
                 live_status = "🔴 LIVE" if ch["is_live"] else "⚫ OFF"
                 name = ch.get("channel_name") or ch["channel_id"]
+                # 여기 보이는 값을 /start, /stop에 그대로 넣으므로 하나로 정해져야 한다.
                 channel_id = ch["channel_id"]
+                if id_counts[channel_id] > 1:
+                    channel_id = ch["composite_key"]
                 rec = ""
                 if ch.get("recording"):
                     rec_state = ch["recording"].get("state", "")
@@ -449,11 +454,22 @@ class DiscordBotService:
             )
             return embed, None
 
-        def _find_channel(channel_id: str) -> dict | None:
-            for ch in self._service.get_channels():
-                if ch.get("channel_id") == channel_id:
-                    return ch
-            return None
+        def _find_channel(entered: str) -> tuple[dict | None, str | None]:
+            """(채널, error_message) 반환. 채널 하나로 정해지지 않으면 채널=None."""
+            entered = entered.strip()
+            channels = self._service.get_channels()
+            matches = [ch for ch in channels if ch["composite_key"] == entered] or [
+                ch for ch in channels if ch["channel_id"] == entered
+            ]
+            if not matches:
+                return None, f"❌ 등록되지 않은 채널 ID입니다: `{entered}`"
+            if len(matches) > 1:
+                choices = "\n".join(f"`{ch['composite_key']}`" for ch in matches)
+                return None, (
+                    f"⚠️ `{entered}` 채널이 여러 플랫폼에 있습니다. 아래에서 골라 다시 입력하세요.\n"
+                    f"{choices}"
+                )
+            return matches[0], None
 
         # ── 프리픽스 명령어 ──────────────────────────────────
 
@@ -505,20 +521,23 @@ class DiscordBotService:
             channel_id: str,
         ) -> None:
             await interaction.response.defer()
-            ch = await asyncio.to_thread(_find_channel, channel_id)
+            ch, err = await asyncio.to_thread(_find_channel, channel_id)
             if ch is None:
-                await interaction.followup.send(
-                    f"❌ 등록되지 않은 채널 ID입니다: `{channel_id}`", ephemeral=True
-                )
+                await interaction.followup.send(err, ephemeral=True)
                 return
 
             display_name = ch.get("channel_name") or channel_id
             composite_key = ch["composite_key"]
 
-            await self._service.start_channel(composite_key)
-            await interaction.followup.send(
-                embed=_make_embed("🎬 녹화 시작", f"**{display_name}**\n자동 녹화 ON", "green")
-            )
+            error = (await self._service.start_channel(composite_key)).get("error")
+            if error:
+                # 자동 녹화는 켜졌으므로, 방송이 꺼져 있던 채널도 시작되면 녹화된다.
+                embed = _make_embed(
+                    "⚠️ 녹화를 시작하지 않음", f"**{display_name}**\n{error}\n자동 녹화 ON", "yellow"
+                )
+            else:
+                embed = _make_embed("🎬 녹화 시작", f"**{display_name}**\n자동 녹화 ON", "green")
+            await interaction.followup.send(embed=embed)
 
         @bot.tree.command(name="stop", description="채널 녹화를 중지하고 자동 녹화를 OFF로 설정합니다")
         @app_commands.describe(channel_id="감시 중인 채널 ID (/list에서 확인)")
@@ -527,11 +546,9 @@ class DiscordBotService:
             channel_id: str,
         ) -> None:
             await interaction.response.defer()
-            ch = await asyncio.to_thread(_find_channel, channel_id)
+            ch, err = await asyncio.to_thread(_find_channel, channel_id)
             if ch is None:
-                await interaction.followup.send(
-                    f"❌ 등록되지 않은 채널 ID입니다: `{channel_id}`", ephemeral=True
-                )
+                await interaction.followup.send(err, ephemeral=True)
                 return
 
             display_name = ch.get("channel_name") or channel_id

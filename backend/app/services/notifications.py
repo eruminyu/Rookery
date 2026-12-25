@@ -43,6 +43,7 @@ BACKOFF_BASE = 2.0      # 초
 BACKOFF_MAX = 300.0     # 5분
 QUEUE_LIMIT = 500       # 큐 상한 (초과 시 가장 오래된 항목부터 폐기)
 FLUSH_INTERVAL = 15.0   # 대기 큐 디스크 저장 최소 간격 (초)
+CANCEL_TIMEOUT = 1.0    # 종료할 때 취소한 전송이 끝나기를 기다리는 시간 (초)
 
 COLOR_VALUES = {
     "green": 0x2ECC71,
@@ -326,6 +327,7 @@ class NotificationService:
     def __init__(self, repo: Optional[NotificationRepository] = None) -> None:
         self._transports: list[NotificationTransport] = []
         self._pending: list[Notification] = []
+        self._sending: Optional[Notification] = None  # 큐에서 꺼내 전송 중인 알림
         self._wake = asyncio.Event()
         self._worker_task: Optional[asyncio.Task] = None
         self._running = False
@@ -341,7 +343,9 @@ class NotificationService:
         self._transports.append(transport)
 
     def wake(self) -> None:
-        """워커를 즉시 깨운다. 전송 채널이 복구됐을 때 호출한다."""
+        """대기 중인 알림을 즉시 다시 보낸다. 전송 채널이 복구됐을 때 호출한다."""
+        for note in self._pending:
+            note.next_attempt_at = 0.0
         self._wake.set()
 
     @property
@@ -428,35 +432,42 @@ class NotificationService:
         종료 직전에 발생한 알림(예: 마지막 '녹화 완료')이 다음 실행까지 밀리지
         않도록 drain_timeout 동안 남은 큐를 먼저 비운다. 그래도 남으면
         디스크에 보관했다가 다음 실행에서 이어서 전송한다.
+        전체 대기 시간은 drain_timeout + CANCEL_TIMEOUT을 넘지 않는다.
         """
-        if self._pending and drain_timeout > 0:
-            try:
-                await asyncio.wait_for(self._drain(), timeout=drain_timeout)
-            except asyncio.TimeoutError:
-                logger.info("📨 종료 대기 시간 초과 — 남은 알림은 보관합니다.")
-            except Exception as e:
-                logger.error(f"알림 큐 비우기 실패: {e}")
-
-        self._running = False
-        self._wake.set()
-
         task = self._worker_task
-        if task is not None and not task.done():
-            task.cancel()
-            try:
-                await task
-            except asyncio.CancelledError:
-                pass
-            except Exception:
-                pass
+        working = task is not None and not task.done()
 
-        self._flush_pending(force=True)
+        try:
+            if working and drain_timeout > 0:
+                try:
+                    await asyncio.wait_for(self._drain(), timeout=drain_timeout)
+                except asyncio.TimeoutError:
+                    logger.info("📨 종료 대기 시간 초과 — 남은 알림은 보관합니다.")
+                except Exception as e:
+                    logger.error(f"알림 큐 비우기 실패: {e}")
+        finally:
+            # 기다리는 도중 이 함수가 취소돼도 워커를 멈추고 보관까지 마친다.
+            self._running = False
+            self._wake.set()
+            try:
+                if working:
+                    task.cancel()
+                    await asyncio.wait({task}, timeout=CANCEL_TIMEOUT)
+            finally:
+                # 취소한 전송은 도착했는지 알 수 없다. 한 번 더 갈 수는 있어도 사라지지는 않게 한다.
+                self._pending, self._sending = self._unsent, None
+                self._flush_pending(force=True)
+
         if self._pending:
             logger.info(f"📨 미전송 알림 {len(self._pending)}건을 보관했습니다.")
 
     async def _drain(self) -> None:
         """워커가 큐를 비울 때까지 기다린다 (재시도 대기 중인 항목은 제외)."""
-        while any(n.next_attempt_at <= time.time() for n in self._pending):
+        while self._sending is not None or any(
+            n.next_attempt_at <= time.time() for n in self._pending
+        ):
+            # 기다리는 동안 프로세스가 강제로 끝날 수 있어(콘솔 창 닫기는 5초) 바뀔 때마다 보관한다.
+            self._flush_pending(force=True)
             self._wake.set()
             await asyncio.sleep(0.1)
 
@@ -477,7 +488,9 @@ class NotificationService:
                     self._flush_pending()
                     continue
 
+                self._sending = note
                 result = await self._deliver(note)
+                self._sending = None
 
                 if result is DeliveryResult.DELIVERED:
                     self._stats["delivered"] += 1
@@ -491,6 +504,9 @@ class NotificationService:
                 break
             except Exception as e:
                 logger.error(f"알림 워커 오류: {e}")
+                if self._sending is not None:
+                    note, self._sending = self._sending, None
+                    self._requeue(note, DeliveryResult.RETRY)
                 await asyncio.sleep(1.0)
 
     async def _deliver(self, note: Notification) -> DeliveryResult:
@@ -508,12 +524,14 @@ class NotificationService:
         payload = build_payload(note, mention)
 
         best = DeliveryResult.UNAVAILABLE
-        attempted = False
+        waiting = False  # 재연결 중이라 이번에 써 보지 못한 채널이 있는지
 
         for transport in self._transports:
-            if not transport.is_configured() or not transport.is_available():
+            if not transport.is_configured():
                 continue
-            attempted = True
+            if not transport.is_available():
+                waiting = True
+                continue
             try:
                 result = await transport.send(payload)
             except Exception as e:
@@ -527,10 +545,15 @@ class NotificationService:
                 best = DeliveryResult.RETRY
             elif result is DeliveryResult.PERMANENT_FAIL and best is DeliveryResult.UNAVAILABLE:
                 best = DeliveryResult.PERMANENT_FAIL
+            elif result is DeliveryResult.UNAVAILABLE:
+                waiting = True
 
-        if not attempted:
-            # 봇이 재연결 중이고 웹훅도 없는 상태 — 버리지 말고 대기시킨다.
-            return DeliveryResult.UNAVAILABLE
+        if waiting and best is not DeliveryResult.UNAVAILABLE:
+            # 웹훅이 실패해도 봇이 돌아오면 보낼 수 있다. 횟수를 다 썼다고 버리지 않되,
+            # 죽은 웹훅을 계속 두드리지 않도록 재시도 간격은 늘려 간다.
+            note.attempts = min(note.attempts, MAX_ATTEMPTS - 1)
+            return DeliveryResult.RETRY
+        # 써 본 채널이 하나도 없으면 UNAVAILABLE이다 — 버리지 말고 대기시킨다.
         return best
 
     def _requeue(self, note: Notification, result: DeliveryResult) -> None:
@@ -541,20 +564,18 @@ class NotificationService:
             self._dirty = True
             return
 
-        note.attempts += 1
-        if note.attempts > MAX_ATTEMPTS:
-            self._stats["dropped"] += 1
-            logger.error(
-                f"알림 재시도 {MAX_ATTEMPTS}회 초과 — 폐기합니다: {note.title}"
-            )
-            self._dirty = True
-            return
-
         # UNAVAILABLE(봇 재연결 대기)은 시도 횟수를 소모하지 않는다.
         if result is DeliveryResult.UNAVAILABLE:
-            note.attempts -= 1
             delay = 5.0
         else:
+            note.attempts += 1
+            if note.attempts > MAX_ATTEMPTS:
+                self._stats["dropped"] += 1
+                logger.error(
+                    f"알림 재시도 {MAX_ATTEMPTS}회 초과 — 폐기합니다: {note.title}"
+                )
+                self._dirty = True
+                return
             delay = min(BACKOFF_BASE * (2 ** (note.attempts - 1)), BACKOFF_MAX)
             delay += random.uniform(0, delay * 0.2)  # 동시 재시도 분산
 
@@ -601,6 +622,11 @@ class NotificationService:
 
     # ── 영속화 ──────────────────────────────────────────
 
+    @property
+    def _unsent(self) -> list[Notification]:
+        """도착을 확인하지 못한 알림. 전송 중인 것도 결과를 알기 전까지는 포함한다."""
+        return self._pending + ([self._sending] if self._sending else [])
+
     def _flush_pending(self, force: bool = False) -> None:
         """미전송 알림을 저장소에 반영한다 (앱 재시작 시 복구용)."""
         if not self._dirty:
@@ -610,7 +636,7 @@ class NotificationService:
             return
 
         try:
-            self._repo.replace_all([n.to_dict() for n in self._pending])
+            self._repo.replace_all([n.to_dict() for n in self._unsent])
             self._dirty = False
             self._last_flush = now
         except Exception as e:
