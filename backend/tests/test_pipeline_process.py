@@ -272,7 +272,7 @@ class TestExtraction:
                 return await original(sys.executable, str(script), **kwargs)
             return await original(program, *args, **kwargs)
 
-        monkeypatch.setattr(type(get_settings()), "resolve_ytdlp_path", lambda self: "fake-ytdlp")
+        monkeypatch.setattr(type(get_settings()), "ytdlp_command", lambda self: ["fake-ytdlp"])
         monkeypatch.setattr("app.engine.pipeline.ytdlp.asyncio.create_subprocess_exec", spawn)
         self.alive = tmp_path / "alive"
         return YtdlpLivePipeline(channel_id="ch")

@@ -2,20 +2,21 @@
 Rookery: System API (시스템 및 업데이트 관리)
 """
 
-import sys
 from datetime import datetime
 from pathlib import Path
 from fastapi import APIRouter, HTTPException
 
 from app.core.config import resolve_log_dir
+from app.core.runtime import is_exe, is_zip
 
 router = APIRouter(prefix="/api/system", tags=["System"])
 
 def _detect_environment() -> str:
     """현재 실행 환경을 감지한다."""
-    # PyInstaller (Windows EXE 등)
-    if getattr(sys, "frozen", False):
+    if is_exe():
         return "windows-exe"
+    if is_zip():
+        return "windows-zip"
 
     # 그 외 (Linux Native / 개발환경 등)
     return "linux-native"

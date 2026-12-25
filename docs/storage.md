@@ -6,7 +6,7 @@ v2.0.0부터 영속 상태를 SQLite 파일 하나로 통합했다.
 
 | 실행 방식 | 경로 |
 |-----------|------|
-| `.exe` (PyInstaller) | `<exe 폴더>/data/rookery.db` |
+| Windows exe, zip | `<Rookery.exe가 있는 폴더>/data/rookery.db` |
 | 개발 환경 | `backend/data/rookery.db` |
 
 `sqlite3`는 Python 표준 라이브러리이므로 단일 exe 빌드나 리눅스 설치에

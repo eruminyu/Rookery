@@ -72,7 +72,7 @@ async def test_spaces_filename_fits_byte_limited_os(byte_limited, monkeypatch, t
     from app.engine.x_spaces import engine as spaces
 
     monkeypatch.setattr(spaces, "get_settings", lambda: SimpleNamespace(
-        resolve_ytdlp_path=lambda: "yt-dlp"
+        ytdlp_command=lambda: ["yt-dlp"]
     ))
     monkeypatch.setattr(spaces.asyncio, "create_subprocess_exec", AsyncMock())
 

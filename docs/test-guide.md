@@ -112,6 +112,21 @@ backend\.venv\Scripts\pyinstaller rookery.spec --clean
 - 녹화 중에 트레이 메뉴의 **종료**를 눌러도 녹화 파일이 재생되고 이력에 남는지 확인
 - **설정 → 정보 → 포함된 오픈소스**가 열리는지 확인
 
+### Step D: zip 빌드 및 테스트
+
+스마트 앱 컨트롤이 켜진 PC를 위한 배포본이다. **Step A**의 `npm run build` 뒤에 만든다.
+
+```powershell
+backend\.venv\Scripts\python scripts\build_zip.py
+
+# 빌드 결과물: dist\Rookery-v{버전}-windows-x64.zip
+```
+
+- 빈 폴더에 압축을 풀고 **Step C**의 클린 환경 테스트를 똑같이 확인
+- 짧은 라이브 녹화와 VOD 다운로드 확인 (exe와 달리 `bin\yt-dlp`를 zip에 든 파이썬으로 실행한다)
+- `app` 폴더를 지우고 zip을 다시 덮어써도 설정, 채널, 이력이 남는지 확인
+- 파이썬이나 패키지 버전을 바꿨으면 스마트 앱 컨트롤을 켠 윈도우 11에서도 실행되는지 확인
+
 ---
 
 ## 3. Ubuntu VM — 설치형(Native) 테스트

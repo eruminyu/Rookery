@@ -125,14 +125,27 @@ class TestSettings:
             settings.resolve_ffmpeg_path()
 
 
-class TestExeLocations:
-    def test_files_stay_next_to_the_exe(self, monkeypatch, tmp_path):
-        """exe는 임시 폴더에 풀려 실행된다. 그곳에 쓰면 사용자가 찾을 수 없다."""
-        monkeypatch.setattr(sys, "frozen", True, raising=False)
+class TestPackagedApp:
+    @pytest.mark.parametrize("mark", ["frozen", "rookery_zip"], ids=["exe", "zip"])
+    def test_files_stay_next_to_the_program(self, monkeypatch, tmp_path, mark):
+        """exe는 임시 폴더에 풀려 실행되고, zip의 app 폴더는 업데이트할 때 지운다. 그 안에 쓰면 사라진다."""
+        monkeypatch.setattr(sys, mark, True, raising=False)
         monkeypatch.setattr(sys, "executable", str(tmp_path / "Rookery.exe"))
 
         assert resolve_env_path() == tmp_path / ".env"
         assert resolve_log_dir() == tmp_path / "logs"
+
+    def test_zip_runs_ytdlp_with_its_own_python(self, monkeypatch, tmp_path):
+        """yt-dlp.exe는 서명이 없어 스마트 앱 컨트롤이 막을 수 있다. 옆에 있어도 쓰지 않는다."""
+        monkeypatch.setattr(sys, "rookery_zip", True, raising=False)
+        monkeypatch.setattr(sys, "executable", str(tmp_path / "Rookery.exe"))
+        (tmp_path / "bin").mkdir()
+        (tmp_path / "bin" / "yt-dlp.exe").touch()
+        python = [str(tmp_path / "Rookery.exe"), "-X", "utf8"]
+
+        assert Settings().ytdlp_command() == [*python, "-m", "yt_dlp"]
+        (tmp_path / "bin" / "yt-dlp").touch()
+        assert Settings().ytdlp_command() == [*python, str(tmp_path / "bin" / "yt-dlp")]
 
 
 class TestGetSettings:

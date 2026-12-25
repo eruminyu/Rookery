@@ -13,6 +13,8 @@ from typing import Optional
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app.core.runtime import app_dir, is_exe, is_packaged, is_zip
+
 
 def _download_ytdlp_exe(dest: Path) -> None:
     """yt-dlp.exe를 GitHub Releases에서 자동 다운로드한다."""
@@ -34,21 +36,17 @@ def resolve_env_path() -> Path:
     """실행 환경에 맞는 .env 파일의 절대 경로를 반환한다.
 
     탐색 순서:
-        1. PyInstaller exe 빌드: exe 파일 옆
+        1. 배포본(exe, zip): 실행 파일 옆
         2. 개발 환경: 프로젝트 루트
 
     읽기(설정 로드)와 쓰기(설정 저장)가 같은 파일을 봐야 하므로
     이 규칙은 한 곳에만 둔다. 예전에는 core/utils.py에 같은 함수가 한 벌 더
     있어서 한쪽만 고치면 조용히 어긋날 수 있었다.
     """
-    if getattr(sys, "frozen", False):
-        return Path(sys.executable).parent / ".env"
-
-    project_root = Path(__file__).resolve().parents[3]
-    candidate = project_root / ".env"
-    if candidate.exists():
+    candidate = app_dir() / ".env"
+    if is_packaged() or candidate.exists():
         return candidate
-    backend_env = project_root / "backend" / ".env"
+    backend_env = app_dir() / "backend" / ".env"
     if backend_env.exists():
         return backend_env
     return candidate  # 없으면 프로젝트 루트에 만든다
@@ -63,12 +61,9 @@ def resolve_data_dir() -> Path:
     """영속 데이터(채널 목록, 이력, 대기 알림)를 둘 디렉터리를 반환한다.
 
     PyInstaller onefile은 임시 압축 해제 경로에서 실행되므로 그곳에 쓰면
-    재시작 때 사라진다. exe 옆 data/ 폴더를 사용한다.
+    재시작 때 사라진다. 배포본은 실행 파일 옆 data/ 폴더를 사용한다.
     """
-    if getattr(sys, "frozen", False):
-        data_dir = Path(sys.executable).parent / "data"
-    else:
-        data_dir = Path(__file__).resolve().parents[2] / "data"
+    data_dir = (app_dir() if is_packaged() else app_dir() / "backend") / "data"
     data_dir.mkdir(parents=True, exist_ok=True)
     return data_dir
 
@@ -79,9 +74,7 @@ def resolve_log_dir() -> Path:
     exe는 임시 폴더에 풀려 실행되므로 코드 위치를 기준으로 잡으면 %TEMP%에 쌓인다.
     앱이 켜지지 않을 때도 찾을 수 있도록 data/처럼 exe 옆에 둔다.
     """
-    if getattr(sys, "frozen", False):
-        return Path(sys.executable).parent / "logs"
-    return Path(__file__).resolve().parents[3] / "logs"
+    return app_dir() / "logs"
 
 
 class Settings(BaseSettings):
@@ -177,8 +170,6 @@ class Settings(BaseSettings):
             3. venv bin/ (개발 환경)
             4. Windows exe 환경에서 자동 다운로드 (auto_download=True 시)
         """
-        import sys as _sys
-
         # 1) 시스템 PATH
         for name in ("yt-dlp", "yt-dlp.exe"):
             found = shutil.which(name)
@@ -186,26 +177,21 @@ class Settings(BaseSettings):
                 return found
 
         # 2) exe/프로젝트 옆 bin/ 폴더
-        if getattr(_sys, "frozen", False):
-            base_dir = Path(_sys.executable).parent
-        else:
-            base_dir = Path(__file__).resolve().parents[3]
-
         for fname in ("yt-dlp.exe", "yt-dlp"):
-            candidate = base_dir / "bin" / fname
+            candidate = app_dir() / "bin" / fname
             if candidate.is_file():
                 return str(candidate)
 
         # 3) venv bin/ (개발 환경)
-        venv_bin = Path(_sys.executable).parent
+        venv_bin = Path(sys.executable).parent
         for name in ("yt-dlp", "yt-dlp.exe"):
             candidate = venv_bin / name
             if candidate.is_file():
                 return str(candidate)
 
         # 4) Windows exe 환경에서 자동 다운로드
-        if auto_download and getattr(_sys, "frozen", False) and _sys.platform == "win32":
-            dest = base_dir / "bin" / "yt-dlp.exe"
+        if auto_download and is_exe() and sys.platform == "win32":
+            dest = app_dir() / "bin" / "yt-dlp.exe"
             _download_ytdlp_exe(dest)
             return str(dest)
 
@@ -213,6 +199,18 @@ class Settings(BaseSettings):
             "yt-dlp를 찾을 수 없습니다. "
             "pip install yt-dlp 또는 프로그램 옆 bin/yt-dlp.exe를 배치하세요."
         )
+
+    def ytdlp_command(self, auto_download: bool = False) -> list[str]:
+        """yt-dlp를 실행할 명령의 앞부분을 반환한다.
+
+        zip에서는 yt-dlp.exe를 쓰지 않는다. 서명이 없어 스마트 앱 컨트롤이 막을 수 있으므로,
+        같은 내용의 파이썬 파일을 zip에 든 서명된 파이썬으로 실행한다.
+        """
+        if not is_zip():
+            return [self.resolve_ytdlp_path(auto_download=auto_download)]
+        bundled = app_dir() / "bin" / "yt-dlp"
+        source = [str(bundled)] if bundled.is_file() else ["-m", "yt_dlp"]
+        return [sys.executable, "-X", "utf8", *source]
 
     def resolve_ffmpeg_path(self) -> str:
         """FFmpeg 실행 파일 경로를 탐색 순서에 따라 결정한다.
@@ -222,23 +220,14 @@ class Settings(BaseSettings):
             2. exe/스크립트 옆 bin/ 폴더 (배포 번들 및 개발 환경)
             3. 시스템 PATH
         """
-        import sys as _sys
-
         # 1) 설정값이 유효한 경우
         configured = Path(self.ffmpeg_path)
         if configured.is_file():
             return str(configured)
 
-        # 2) exe 옆 bin/ 폴더 (PyInstaller 빌드 환경 포함)
-        if getattr(_sys, "frozen", False):
-            # 빌드된 .exe 기준
-            base_dir = Path(_sys.executable).parent
-        else:
-            # 개발 환경: 프로젝트 루트 기준
-            base_dir = Path(__file__).resolve().parents[3]
-
+        # 2) 실행 파일(소스에서는 프로젝트) 옆 bin/ 폴더
         for fname in ("ffmpeg.exe", "ffmpeg"):
-            candidate = base_dir / "bin" / fname
+            candidate = app_dir() / "bin" / fname
             if candidate.is_file():
                 return str(candidate)
 

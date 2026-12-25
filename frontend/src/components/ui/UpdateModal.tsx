@@ -58,9 +58,11 @@ function CommandBlock({ command }: { command: string }) {
 export function UpdateModal({ info, onClose }: UpdateModalProps) {
     const renderContent = () => {
         switch (info.environment) {
-            case "windows-exe": {
+            case "windows-exe":
+            case "windows-zip": {
+                const isZip = info.environment === "windows-zip";
                 // 릴리즈 asset 이름에 버전이 들어간다: Rookery-v2.0.0-windows-x64.exe
-                const assetName = `Rookery-v${info.latest_version}-windows-x64.exe`;
+                const assetName = `Rookery-v${info.latest_version}-windows-x64.${isZip ? "zip" : "exe"}`;
                 return (
                     <div className="space-y-4">
                         <p className="text-sm text-ink-muted">
@@ -71,10 +73,25 @@ export function UpdateModal({ info, onClose }: UpdateModalProps) {
                                 <li>아래 버튼을 눌러 GitHub 릴리즈 페이지로 이동합니다.</li>
                                 <li><span className="text-[var(--primary)] font-mono break-all">{assetName}</span> 파일을 다운로드합니다.</li>
                                 <li>현재 실행 중인 프로그램을 종료합니다.</li>
-                                <li>
-                                    받은 파일을 <b className="text-ink-muted">기존 실행 파일과 같은 폴더</b>로 옮긴 뒤 실행합니다.
-                                </li>
-                                <li>정상 동작을 확인했으면 이전 버전 파일은 삭제해도 됩니다.</li>
+                                {isZip ? (
+                                    <>
+                                        <li>
+                                            기존 Rookery 폴더에서 <span className="font-mono">app</span> 폴더만 삭제합니다.
+                                        </li>
+                                        <li>
+                                            받은 파일의 압축을 풀고, 나온 Rookery 폴더 안의 내용을 모두{" "}
+                                            <b className="text-ink-muted">기존 Rookery 폴더에 덮어씁니다</b>.
+                                        </li>
+                                        <li><span className="font-mono">Rookery.exe</span>를 실행합니다.</li>
+                                    </>
+                                ) : (
+                                    <>
+                                        <li>
+                                            받은 파일을 <b className="text-ink-muted">기존 실행 파일과 같은 폴더</b>로 옮긴 뒤 실행합니다.
+                                        </li>
+                                        <li>정상 동작을 확인했으면 이전 버전 파일은 삭제해도 됩니다.</li>
+                                    </>
+                                )}
                             </ol>
                         </div>
                         <p className="text-xs text-ink-faint flex items-start gap-1.5">

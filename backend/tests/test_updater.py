@@ -11,6 +11,7 @@ import httpx
 import pytest
 
 import app.engine.updater as updater_module
+from app.api.system import _detect_environment
 from app.engine.updater import UpdaterService
 from app.version import __version__
 
@@ -82,27 +83,37 @@ async def test_repository_without_releases_is_not_an_error(github):
     assert (await UpdaterService().check_update_now())["check_error"] is None
 
 
-class TestBundledYtdlp:
-    """exe 옆에 내려받아 둔 yt-dlp.exe만, 오래됐을 때만 올린다."""
+@pytest.mark.parametrize(
+    ("mark", "environment"),
+    [("frozen", "windows-exe"), ("rookery_zip", "windows-zip"), ("neither", "linux-native")],
+)
+async def test_update_guide_fits_the_installed_form(monkeypatch, mark, environment):
+    monkeypatch.setattr(sys, mark, True, raising=False)
+    assert _detect_environment() == environment
 
-    @pytest.fixture
-    def bundle(self, monkeypatch, tmp_path):
-        """exe로 실행한 것처럼 꾸미고, 실행한 yt-dlp 명령을 기록한다."""
-        ytdlp = tmp_path / "bin" / "yt-dlp.exe"
+
+class TestBundledYtdlp:
+    """배포본의 bin/에 있는 yt-dlp만, 오래됐을 때만 올린다."""
+
+    @pytest.fixture(params=["frozen", "rookery_zip"], ids=["exe", "zip"])
+    def bundle(self, request, monkeypatch, tmp_path):
+        """배포본으로 실행한 것처럼 꾸미고, 실행한 yt-dlp 명령을 기록한다."""
+        ytdlp = tmp_path / "bin" / ("yt-dlp.exe" if request.param == "frozen" else "yt-dlp")
         ytdlp.parent.mkdir()
         ytdlp.touch()
-        monkeypatch.setattr(sys, "frozen", True, raising=False)
+        monkeypatch.setattr(sys, request.param, True, raising=False)
         monkeypatch.setattr(sys, "executable", str(tmp_path / "Rookery.exe"))
         monkeypatch.setattr("app.core.config.shutil.which", lambda _: None)
 
         bundle = SimpleNamespace(
-            age=100, version=None, update_result=(0, "Updated yt-dlp", ""), commands=[]
+            mark=request.param, file=ytdlp,
+            age=100, version=None, update_result=(0, "Updated yt-dlp", ""), commands=[],
         )
 
-        async def run(program, *options, timeout):
-            assert program == str(ytdlp)
-            bundle.commands.append(options[-1])
-            if options[-1] == "--update":
+        async def run(*command, timeout):
+            assert str(ytdlp) in command
+            bundle.commands.append(command[-1])
+            if command[-1] == "--update":
                 if isinstance(bundle.update_result, Exception):
                     raise bundle.update_result
                 return bundle.update_result
@@ -131,12 +142,14 @@ class TestBundledYtdlp:
         await UpdaterService().refresh_ytdlp()
         assert bundle.commands == ["--version", "--update"]
 
-    async def test_copy_installed_by_the_user_is_left_alone(self, bundle, monkeypatch, tmp_path):
+    async def test_copy_outside_bin_is_left_alone(self, bundle, monkeypatch, tmp_path):
+        """exe는 사용자가 따로 설치한 것을, zip은 함께 든 패키지를 쓰고 있는 상황이다."""
         monkeypatch.setattr("app.core.config.shutil.which", lambda _: str(tmp_path / "yt-dlp.exe"))
+        bundle.file.unlink()
         await UpdaterService().refresh_ytdlp()
         assert bundle.commands == []
 
     async def test_only_the_packaged_app_updates_it(self, bundle, monkeypatch):
-        monkeypatch.setattr(sys, "frozen", False)
+        monkeypatch.setattr(sys, bundle.mark, False)
         await UpdaterService().refresh_ytdlp()
         assert bundle.commands == []

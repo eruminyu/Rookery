@@ -303,7 +303,7 @@ export interface UpdateInfo {
     checked_at: string | null;
     /** 마지막 확인이 실패한 이유. 성공했으면 null. */
     check_error?: string | null;
-    environment: "windows-exe" | "linux-native";
+    environment: "windows-exe" | "windows-zip" | "linux-native";
 }
 
 // ── System Logs Types ───────────────────────────────────

@@ -55,6 +55,7 @@ body:
       label: 어떻게 설치했나요
       options:
         - Windows 실행 파일 (.exe)
+        - Windows 압축 파일 (.zip)
         - 소스에서 실행 (Windows)
         - 소스에서 실행 (Linux / macOS)
     validations:
@@ -83,7 +84,7 @@ body:
       label: 로그
       description: |
         System Logs 화면이나 `logs/service.log`의 내용 중 관련된 부분을 붙여주세요.
-        Windows 실행 파일은 `Rookery.exe` 옆 `logs` 폴더(2.0.13까지는 `%TEMP%\logs`)에 있습니다.
+        Windows에서는 `Rookery.exe` 옆 `logs` 폴더(2.0.13까지는 `%TEMP%\logs`)에 있습니다.
         **인증 정보가 섞여 있지 않은지 다시 한 번 확인해주세요.**
       render: text
 

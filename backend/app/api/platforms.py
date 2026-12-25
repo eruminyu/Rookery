@@ -17,6 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.api.settings._shared import env_write_errors, reject_unsavable_text
 from app.core.config import get_settings
+from app.core.runtime import app_dir, is_packaged
 from app.core.utils import (
     extract_channel_id,
     extract_twitcasting_id,
@@ -197,13 +198,9 @@ async def update_twitcasting_settings(req: TwitcastingSettingsRequest):
     return {"message": "TwitCasting 인증 설정 저장 완료."}
 
 
-import sys as _sys
-if getattr(_sys, "frozen", False):
-    _COOKIE_SAVE_PATH = Path(_sys.executable).parent / "data" / "x_cookies.txt"
-    _YOUTUBE_COOKIE_SAVE_PATH = Path(_sys.executable).parent / "data" / "youtube_cookies.txt"
-else:
-    _COOKIE_SAVE_PATH = Path(__file__).resolve().parents[2] / "data" / "x_cookies.txt"
-    _YOUTUBE_COOKIE_SAVE_PATH = Path(__file__).resolve().parents[2] / "data" / "youtube_cookies.txt"
+_COOKIE_DIR = (app_dir() if is_packaged() else app_dir() / "backend") / "data"
+_COOKIE_SAVE_PATH = _COOKIE_DIR / "x_cookies.txt"
+_YOUTUBE_COOKIE_SAVE_PATH = _COOKIE_DIR / "youtube_cookies.txt"
 
 
 def _forget_cookie_file(env_key: str, save_path: Path) -> None:

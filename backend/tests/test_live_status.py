@@ -66,7 +66,7 @@ class TestYoutube:
         client = _client(handler)
         monkeypatch.setattr("app.engine.youtube.get_http_client", lambda: client)
         monkeypatch.setattr("app.engine.youtube.run_captured", AsyncMock(return_value=ytdlp))
-        monkeypatch.setattr(type(get_settings()), "resolve_ytdlp_path", lambda self: "yt-dlp")
+        monkeypatch.setattr(type(get_settings()), "ytdlp_command", lambda self: ["yt-dlp"])
         return YoutubeLiveEngine()
 
     async def test_ordinary_page_means_offline(self, monkeypatch):

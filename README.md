@@ -144,17 +144,26 @@ Bot은 원격 제어가 필요할 때만 펼치는 선택 항목입니다.
 
 ## 설치
 
-### Windows 실행 파일
+### Windows
 
-Python을 별도로 설치하지 않고 사용할 수 있는 방법입니다.
+Python을 별도로 설치하지 않고 사용할 수 있는 방법입니다. [Releases](https://github.com/eruminyu/Rookery/releases)에서 최신 버전의 둘 중 하나를 받습니다. 기능은 같습니다.
 
-1. [Releases](https://github.com/eruminyu/Rookery/releases)에서 최신 `Rookery.exe`를 받습니다.
-2. 실행 파일을 열고 의존성 안내를 따릅니다.
-3. 자동으로 열리는 브라우저 또는 `http://localhost:8000`에 접속합니다.
+| 받을 파일 | 고르는 기준 |
+|---|---|
+| `Rookery-v{버전}-windows-x64.exe` | 보통은 이것을 받으세요. 파일 하나로 실행됩니다. |
+| `Rookery-v{버전}-windows-x64.zip` | 윈도우 11의 **스마트 앱 컨트롤**이 exe를 차단하면 받으세요. 압축을 푼 폴더 안의 `Rookery.exe`를 실행합니다. |
 
-Windows Defender가 서명되지 않은 실행 파일을 경고할 수 있습니다. 소스를 확인한 뒤 신뢰할 수 있을 때만 **추가 정보 → 실행**을 선택하세요.
+1. 받은 exe나 압축을 푼 폴더의 `Rookery.exe`를 열고 의존성 안내를 따릅니다.
+2. 자동으로 열리는 브라우저 또는 `http://localhost:8000`에 접속합니다.
 
-앱이 `Rookery.exe` 옆 `bin/`에 내려받은 `yt-dlp.exe`는 나온 지 30일이 지나면 자동으로 최신 버전으로 바뀝니다. 직접 설치해 PATH에 둔 yt-dlp는 건드리지 않습니다.
+exe는 서명되지 않은 파일이라 처음 열 때 윈도우가 막을 수 있습니다.
+
+- **"Windows의 PC 보호" 창이 나오면** 소스를 확인한 뒤 신뢰할 수 있을 때만 **추가 정보 → 실행**을 선택하세요.
+- **"스마트 앱 컨트롤이 안전하지 않을 수 있는 앱을 차단했습니다" 창이 나오면** zip을 받으세요. 스마트 앱 컨트롤에는 앱 하나만 허용하는 방법이 없지만, zip은 파이썬 재단이 서명한 파이썬으로 앱을 실행하므로 끄지 않아도 됩니다. 그래서 zip의 `Rookery.exe`는 아이콘이 파이썬 모양이고 방화벽 창에도 Python으로 나옵니다.
+
+새 버전으로 올릴 때는 앱을 종료하고 새 exe를 기존 exe와 같은 폴더에 둔 뒤 실행합니다. zip은 기존 폴더에서 `app` 폴더만 지우고 새 zip의 내용을 덮어씁니다. 설정과 데이터는 그대로 남습니다.
+
+앱이 `Rookery.exe` 옆 `bin/`에 둔 yt-dlp는 나온 지 30일이 지나면 자동으로 최신 버전으로 바뀝니다. 직접 설치해 PATH에 둔 yt-dlp는 건드리지 않습니다.
 
 ### Linux / macOS
 
@@ -277,7 +286,7 @@ Bot 토큰과 알림 채널 ID 또는 Webhook URL 중 하나를 입력합니다.
 
 ## 설정과 데이터
 
-서버 설정은 프로젝트 루트의 `.env`를 사용합니다. Windows 실행 파일은 실행 파일 옆 `.env`를 사용합니다. 대부분의 항목은 웹 설정 화면에서 저장할 수 있습니다.
+서버 설정은 프로젝트 루트의 `.env`를 사용합니다. Windows exe와 zip은 `Rookery.exe` 옆 `.env`를 사용합니다. 대부분의 항목은 웹 설정 화면에서 저장할 수 있습니다.
 
 자주 사용하는 환경 변수:
 
@@ -303,7 +312,7 @@ MONITOR_INTERVAL=30
 | `logs/` | 서비스 로그 (프로젝트 루트 기준) |
 | `{DOWNLOAD_DIR}/x_spaces_urls/` | 캡처된 X Spaces master URL 백업 |
 
-Windows 실행 파일은 `data/`와 `logs/`를 `Rookery.exe` 옆에 만듭니다. 2.0.13까지는 로그가 `%TEMP%\logs`에 쌓였습니다.
+Windows exe와 zip은 `data/`와 `logs/`를 `Rookery.exe` 옆에 만듭니다. 2.0.13까지는 로그가 `%TEMP%\logs`에 쌓였습니다.
 
 저장 구조와 마이그레이션은 [스토리지 문서](docs/storage.md)를 참고하세요.
 
@@ -341,7 +350,7 @@ Rookery/
 │       └── pages/        # 7개 주요 화면
 ├── assets/screenshots/   # README 실행 화면
 ├── docs/                 # 설치·운영 가이드
-└── scripts/              # 설치·실행·업데이트 통합 스크립트와 운영 점검
+└── scripts/              # 설치·실행·업데이트 통합 스크립트, 운영 점검, 배포용 zip 빌드
 ```
 
 ## 문제 해결

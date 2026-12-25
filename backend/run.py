@@ -1,13 +1,13 @@
 """
 Rookery: 데스크톱 실행 진입점
 
-PyInstaller로 빌드된 .exe 실행 시:
+배포본(exe, zip)으로 실행 시:
   1. Python 3.11+ 및 FFmpeg 의존성 자동 감지
   2. 없으면 CMD 창에서 대화형 설치 안내
   3. 통과 시 서버 시작 → 브라우저 자동 오픈
   4. 시스템 트레이 아이콘 표시 (종료, 브라우저 열기)
 
---desktop 플래그 또는 PyInstaller 빌드 환경에서 자동 데스크톱 모드 진입.
+--desktop 플래그 또는 배포본에서 자동 데스크톱 모드 진입.
 """
 from __future__ import annotations
 
@@ -21,6 +21,8 @@ import time
 import webbrowser
 from pathlib import Path
 
+from app.core.runtime import app_dir, is_packaged
+
 
 # Windows 기본 콘솔(cp949)에서 이모지 출력이 앱 시작을 중단하지 않게 한다.
 for stream in (sys.stdout, sys.stderr):
@@ -28,13 +30,13 @@ for stream in (sys.stdout, sys.stderr):
         stream.reconfigure(errors="replace")
 
 
-# ── PyInstaller SSL 인증서 번들 설정 ────────────────────────────
-# PyInstaller 빌드 시 certifi CA 번들이 자동으로 포함되지 않아
-# aiohttp/yt-dlp 등에서 SSL 인증서 검증 실패가 발생한다.
+# ── 배포본 SSL 인증서 설정 ──────────────────────────────────────
+# 배포본의 파이썬은 윈도우 인증서 저장소만 보는데, 새로 설치한 윈도우에는 아직 받아 두지
+# 않은 인증서가 있어 aiohttp/yt-dlp 등에서 SSL 인증서 검증 실패가 발생한다.
 # 앱 시작 전에 SSL_CERT_FILE 환경변수를 설정하여 해결.
 def _setup_ssl_certs() -> None:
-    """PyInstaller 환경에서 SSL 인증서 경로를 설정한다."""
-    if getattr(sys, "frozen", False):
+    """배포본에서 SSL 인증서 경로를 설정한다."""
+    if is_packaged():
         try:
             import certifi
             os.environ["SSL_CERT_FILE"] = certifi.where()
@@ -42,10 +44,6 @@ def _setup_ssl_certs() -> None:
             pass
 
 _setup_ssl_certs()
-
-
-# ── PyInstaller 빌드 판별 ────────────────────────────────────
-IS_FROZEN = getattr(sys, "frozen", False)
 
 
 # ── 의존성 검사 ──────────────────────────────────────────────
@@ -60,7 +58,7 @@ def _find_ytdlp() -> str | None:
     from app.core.config import get_settings
 
     try:
-        return get_settings().resolve_ytdlp_path()
+        return get_settings().ytdlp_command()[-1]
     except FileNotFoundError:
         return None
 
@@ -93,14 +91,9 @@ def _find_ffmpeg() -> str | None:
         2. 시스템 PATH
     """
     # 1) exe 옆 bin/ 폴더 (배포 시 사용자가 넣어두는 경로)
-    if IS_FROZEN:
-        bundle_dir = Path(sys.executable).parent
-    else:
-        bundle_dir = Path(__file__).resolve().parent.parent
-
     candidates = [
-        bundle_dir / "bin" / "ffmpeg.exe",
-        bundle_dir / "bin" / "ffmpeg",
+        app_dir() / "bin" / "ffmpeg.exe",
+        app_dir() / "bin" / "ffmpeg",
     ]
     for p in candidates:
         if p.is_file():
@@ -145,11 +138,7 @@ def _run_dependency_check() -> bool:
         print(f"  [OK]  yt-dlp: {ytdlp_path}")
     else:
         print("  [--]  yt-dlp를 찾을 수 없습니다. 자동 다운로드 시도 중...")
-        if IS_FROZEN:
-            bin_dir = Path(sys.executable).parent / "bin"
-        else:
-            bin_dir = Path(__file__).resolve().parent.parent / "bin"
-        ytdlp_path = _download_ytdlp(bin_dir)
+        ytdlp_path = _download_ytdlp(app_dir() / "bin")
         if ytdlp_path:
             print(f"  [OK]  yt-dlp 설치 완료: {ytdlp_path}")
         else:
@@ -192,11 +181,7 @@ def _run_dependency_check() -> bool:
             print("  FFmpeg 다운로드 및 설치 중... (파일 크기와 네트워크 상태에 따라 수 분이 소요될 수 있습니다)")
             try:
                 # 대상 폴더: 프로그램 폴더 (또는 실행 파일 폴더) 내의 'bin'
-                if IS_FROZEN:
-                    bin_dir = Path(sys.executable).parent / "bin"
-                else:
-                    bin_dir = Path(__file__).resolve().parent.parent / "bin"
-                
+                bin_dir = app_dir() / "bin"
                 bin_dir.mkdir(parents=True, exist_ok=True)
 
                 # PowerShell로 다운로드 및 압축 해제 명령 (gyan.dev essentials 빌드)
@@ -249,11 +234,8 @@ def _run_dependency_check() -> bool:
 # ── 아이콘 경로 ──────────────────────────────────────────────
 
 def _get_icon_path() -> Path:
-    """아이콘 파일 경로를 반환한다. PyInstaller 빌드 환경을 고려."""
-    if IS_FROZEN:
-        base = Path(getattr(sys, "_MEIPASS", Path(sys.executable).parent))
-    else:
-        base = Path(__file__).resolve().parent.parent
+    """아이콘 파일 경로를 반환한다. PyInstaller 빌드에서는 임시 폴더에 풀린 것을 쓴다."""
+    base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
     icon = base / "assets" / "icon.png"
     return icon if icon.exists() else base / "assets" / "icon.ico"
 
@@ -383,8 +365,8 @@ if __name__ == "__main__":
     if sys.platform == "win32":
         asyncio.set_event_loop_policy(asyncio.WindowsProactorEventLoopPolicy())
 
-    # PyInstaller 빌드이거나 --desktop 플래그가 있으면 데스크톱 모드
-    desktop_mode = IS_FROZEN or "--desktop" in sys.argv
+    # 배포본이거나 --desktop 플래그가 있으면 데스크톱 모드
+    desktop_mode = is_packaged() or "--desktop" in sys.argv
 
     if desktop_mode:
         # 의존성 검사 (없으면 안내 후 종료)

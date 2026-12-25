@@ -203,10 +203,10 @@ class YoutubeLiveEngine:
 
         첫 값은 방송 중이면 True, 아니면 False, 확인하지 못했으면 None이다.
         """
-        ytdlp_path = get_settings().resolve_ytdlp_path()
+        ytdlp = get_settings().ytdlp_command()
         # yt-dlp 기본 활성 런타임이 deno뿐이므로 node만 있는 환경에서도 JS 챌린지를 풀 수 있게 추가한다.
         # --simulate -j 옵션으로 스트림 다운로드 없이 JSON 메타데이터만 조회
-        cmd = [ytdlp_path, url, "--simulate", "-j", "--no-warnings", "--js-runtimes", "node"]
+        cmd = [*ytdlp, url, "--simulate", "-j", "--no-warnings", "--js-runtimes", "node"]
 
         try:
             code, stdout, stderr = await run_captured(*cmd, timeout=_YTDLP_CHECK_TIMEOUT)

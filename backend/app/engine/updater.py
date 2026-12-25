@@ -6,7 +6,6 @@ GitHub API를 통해 주기적으로 최신 릴리즈를 확인하고,
 
 import asyncio
 import re
-import sys
 import httpx
 from datetime import date, datetime
 from pathlib import Path
@@ -16,6 +15,7 @@ from app.core.config import get_settings
 from app.core.errors import describe_error, describe_output
 from app.core.logger import logger
 from app.core.process import run_captured
+from app.core.runtime import app_dir, is_packaged
 from app.version import __version__
 from app.services.notifications import NotificationKind, NotificationService
 
@@ -129,21 +129,22 @@ class UpdaterService:
         logger.info(f"v{latest_version} 업데이트 알림을 큐에 넣었습니다.")
 
     async def refresh_ytdlp(self) -> None:
-        """exe 옆에 내려받아 둔 yt-dlp.exe가 오래됐으면 최신 버전으로 바꾼다.
+        """배포본의 bin/에 있는 yt-dlp가 오래됐으면 최신 버전으로 바꾼다.
 
         방송 사이트가 바뀌면 오래된 yt-dlp는 라이브 주소를 찾지 못해 녹화가 시작되지 않는다.
         yt-dlp의 자체 업데이트는 새 파일을 검증한 뒤 바꾸므로, 실패해도 쓰던 것이 남는다.
         """
-        if not getattr(sys, "frozen", False):
+        if not is_packaged():
             return
         try:
-            path = Path(get_settings().resolve_ytdlp_path())
+            command = [*get_settings().ytdlp_command(), "--ignore-config"]
         except FileNotFoundError:
             return
-        if path.parent != Path(sys.executable).parent / "bin":
-            return  # PATH에 따로 설치한 것은 사용자가 관리한다.
-
-        command = (str(path), "--ignore-config")
+        path = Path(command[-2])
+        if path.parent != app_dir() / "bin":
+            # exe: PATH에 따로 설치한 것은 사용자가 관리한다.
+            # zip: bin/의 파일이 지워져 함께 든 패키지로 실행하는 중이다. 이쪽은 스스로 바꾸지 못한다.
+            return
         try:
             _, before, _ = await run_captured(*command, "--version", timeout=60)
             released = re.match(r"(\d{4})\.(\d{1,2})\.(\d{1,2})", before)

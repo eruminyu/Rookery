@@ -171,7 +171,7 @@ class XSpacesEngine:
 
         m3u8 URL 캡처에 실패했을 때의 fallback — space_id URL로 시도.
         """
-        ytdlp_path = get_settings().resolve_ytdlp_path()
+        ytdlp = get_settings().ytdlp_command()
         space_url = X_SPACES_URL.format(space_id=space_id)
 
         safe_channel = _sanitize_filename(channel_name)
@@ -184,7 +184,7 @@ class XSpacesEngine:
         output_path.parent.mkdir(parents=True, exist_ok=True)
 
         cmd = [
-            ytdlp_path,
+            *ytdlp,
             space_url,
             "--output", str(output_path),
             "--format", "bestaudio",
@@ -285,9 +285,8 @@ class XSpacesEngine:
         output_path = Path(output_dir) / filename
         output_path.parent.mkdir(parents=True, exist_ok=True)
 
-        ytdlp_path = get_settings().resolve_ytdlp_path()
         cmd = [
-            ytdlp_path,
+            *get_settings().ytdlp_command(),
             m3u8_url,
             "--output", str(output_path),
             "--format", "bestaudio",

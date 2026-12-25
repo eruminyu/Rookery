@@ -368,10 +368,9 @@ class YtdlpLivePipeline:
         """
         import json as _json
 
-        ytdlp_path = get_settings().resolve_ytdlp_path()
         fmt = self._QUALITY_MAP.get(quality, self._QUALITY_MAP["best"])
 
-        cmd = [ytdlp_path, page_url, "--format", fmt, "-j", "--no-warnings"]
+        cmd = [*get_settings().ytdlp_command(), page_url, "--format", fmt, "-j", "--no-warnings"]
         if is_youtube_url(page_url):
             # yt-dlp는 기본적으로 deno만 활성화하므로 deno가 없고 node만 있는 환경에서도
             # YouTube JS 챌린지를 풀 수 있도록 node 런타임을 추가로 허용한다.

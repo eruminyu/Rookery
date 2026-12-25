@@ -132,3 +132,18 @@ ffmpeg는 라이선스 문제로 번들하지 않습니다. 실행 시 `backend/
 
 빌드할 때마다 함께 들어간 오픈소스의 라이선스를 모아 화면(설정 → 정보)에서 볼 수 있게 넣습니다.
 GPL 패키지를 넣으면 배포본 전체가 GPL을 따라야 하므로, 의존성을 추가할 때 라이선스를 확인하세요.
+
+## zip 빌드
+
+exe는 서명이 없어 윈도우 11의 스마트 앱 컨트롤이 막을 수 있습니다. zip은 파이썬 재단이 서명한
+파이썬으로 같은 앱을 실행해, 스마트 앱 컨트롤을 켜 둔 PC에서도 쓸 수 있게 만든 배포본입니다.
+
+```bash
+python scripts/build_zip.py   # 프론트엔드를 빌드한 뒤. 결과: dist/Rookery-v{버전}-windows-x64.zip
+```
+
+- 패키지 버전은 `scripts/zip/requirements.txt`에 고정합니다. `backend/requirements.txt`를 바꾸면
+  `scripts/zip/requirements.in`에 적힌 명령으로 이 파일도 다시 만드세요.
+- 스마트 앱 컨트롤은 파일마다 평판을 확인합니다. exe·dll·pyd가 든 패키지나 파이썬의 버전을 올리면
+  스마트 앱 컨트롤을 켠 윈도우 11에서 다시 실행해 보세요. 갓 나온 버전은 평판이 없어 막힐 수 있습니다.
+- exe와 zip의 차이는 `backend/app/core/runtime.py`에서만 판단합니다.

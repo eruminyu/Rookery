@@ -1,0 +1,10 @@
+# zip에 넣는 패키지. 실제 버전과 해시는 requirements.txt에 고정한다. 스마트 앱 컨트롤은 파일마다
+# 평판을 보므로, 아무 버전이나 새로 받으면 시험해 보지 않은 파일이 섞여 앱이 막힐 수 있다.
+#
+# backend/requirements.txt나 이 파일을 바꿨으면 아래 명령으로 다시 만든다. 이미 고정된 버전은 그대로 남는다.
+#   uv pip compile scripts/zip/requirements.in -o scripts/zip/requirements.txt --python-version 3.13 --python-platform windows --generate-hashes --no-annotate --no-header --no-emit-package mutagen
+# mutagen은 GPL이라 배포본에 넣지 않는다. 음원 파일에 태그를 쓸 때만 필요하고 이 앱은 그 기능을 쓰지 않는다.
+-r ../../backend/requirements.txt
+certifi
+Pillow
+pystray
