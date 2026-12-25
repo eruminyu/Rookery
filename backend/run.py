@@ -2,7 +2,7 @@
 Rookery: 데스크톱 실행 진입점
 
 PyInstaller로 빌드된 .exe 실행 시:
-  1. Python 3.12+ 및 FFmpeg 의존성 자동 감지
+  1. Python 3.11+ 및 FFmpeg 의존성 자동 감지
   2. 없으면 CMD 창에서 대화형 설치 안내
   3. 통과 시 서버 시작 → 브라우저 자동 오픈
   4. 시스템 트레이 아이콘 표시 (종료, 브라우저 열기)
@@ -51,8 +51,8 @@ IS_FROZEN = getattr(sys, "frozen", False)
 # ── 의존성 검사 ──────────────────────────────────────────────
 
 def _check_python_version() -> bool:
-    """Python 3.12 이상인지 확인한다."""
-    return sys.version_info >= (3, 12)
+    """앱이 지원하는 Python 3.11 이상인지 확인한다."""
+    return sys.version_info >= (3, 11)
 
 
 def _find_ytdlp() -> str | None:
@@ -128,7 +128,7 @@ def _run_dependency_check() -> bool:
     if _check_python_version():
         print(f"  [OK]  Python {py_ver}")
     else:
-        print(f"  [!!]  Python {py_ver} - 3.12 이상이 필요합니다.")
+        print(f"  [!!]  Python {py_ver} - 3.11 이상이 필요합니다.")
         all_ok = False
 
     # ── FFmpeg 확인 ──────────────────────────────────────────

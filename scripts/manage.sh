@@ -11,9 +11,6 @@
 #  설계 원칙
 #    - 이 파일 하나로 설치·업데이트가 끝난다 (curl | bash 로 실행되므로 자기완결적이어야 함)
 #    - 같은 명령을 두 번 실행해도 안전하다 (idempotent)
-#
-#  Docker로 띄우는 경우는 이 스크립트를 쓰지 않는다.
-#  저장소 루트에서 `docker compose up --build -d` 를 직접 실행하면 된다 (docs/docker-guide.md).
 # ═══════════════════════════════════════════════════════════════
 set -euo pipefail
 
@@ -23,7 +20,10 @@ RAW_URL="https://raw.githubusercontent.com/${REPO_SLUG}/main/scripts/manage.sh"
 APP_NAME="rookery"
 SERVICE_NAME="rookery"
 DEFAULT_PORT=8000
-REQUIRED_PYTHON_MINOR=10
+# yt-dlp가 3.11부터 지원하고, chzzkpy가 고정한 aiohttp는 3.14용 설치 파일이 없어
+# 컴파일러 없이는 설치되지 않는다.
+MIN_PYTHON_MINOR=11
+MAX_PYTHON_MINOR=13
 REQUIRED_FFMPEG_MAJOR=6
 REQUIRED_NODE_MAJOR=20
 
@@ -79,8 +79,17 @@ confirm() {
 resolve_install_dir() {
   [ -n "${INSTALL_DIR:-}" ] && return
 
-  local self_dir root
-  self_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd || true)"
+  local self="${BASH_SOURCE[0]:-}" self_dir root link
+  # 'rookery' 명령은 이 파일을 가리키는 링크다. 링크를 따라가지 않으면 기본 경로가 아닌
+  # 곳에 설치한 것을 찾지 못한다. macOS에는 readlink -f가 없는 버전이 있어 직접 따라간다.
+  while [ -L "$self" ]; do
+    link="$(readlink "$self")"
+    case "$link" in
+      /*) self="$link" ;;
+      *)  self="$(dirname "$self")/$link" ;;
+    esac
+  done
+  self_dir="$(cd "$(dirname "$self")" 2>/dev/null && pwd || true)"
   if [ -n "$self_dir" ]; then
     root="$(dirname "$self_dir")"
     if [ -d "$root/backend" ] && [ -d "$root/frontend" ]; then
@@ -110,7 +119,18 @@ require_install() {
 }
 
 venv_python() { echo "$INSTALL_DIR/.venv/bin/python"; }
-venv_pip()    { echo "$INSTALL_DIR/.venv/bin/pip"; }
+
+python_minor() {
+  "$1" -c 'import sys; print(sys.version_info.minor if sys.version_info.major == 3 else 0)' 2>/dev/null
+}
+
+# 배포판을 올리면 가상환경이 가리키던 Python이 사라지고, 만들다 중단되면 pip이 없는 채로 남는다.
+# 폴더 유무가 아니라 실제로 쓸 수 있는지를 본다.
+venv_usable() {
+  local minor
+  minor="$(python_minor "$(venv_python)")" || return 1
+  [ "$minor" -ge "$MIN_PYTHON_MINOR" ] && "$(venv_python)" -m pip --version >/dev/null 2>&1
+}
 
 # ── OS / 패키지 매니저 ────────────────────────────────────────
 PKG_MANAGER=""
@@ -193,43 +213,57 @@ ensure_ffmpeg() {
   info "ffmpeg $ver ✓"
 }
 
+install_python() {
+  case "$PKG_MANAGER" in
+    apt)
+      $SUDO apt-get update -qq \
+        && $SUDO apt-get install -y software-properties-common \
+        && $SUDO add-apt-repository -y ppa:deadsnakes/ppa \
+        && $SUDO apt-get update -qq \
+        && $SUDO apt-get install -y python3.12 python3.12-venv
+      ;;
+    dnf)  $SUDO dnf install -y python3.12 ;;
+    brew) brew install python@3.12 ;;
+    *)    return 1 ;;
+  esac
+}
+
 ensure_python() {
-  local cmd ver minor
-  for cmd in python3.13 python3.12 python3.11 python3.10 python3; do
+  local cmd minor newer=""
+  # 자동 테스트가 도는 3.12를 먼저 고른다.
+  for cmd in python3.12 python3.13 python3.11 python3; do
     has_cmd "$cmd" || continue
-    ver="$("$cmd" -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')"
-    minor="$(echo "$ver" | cut -d. -f2)"
-    if [ "$minor" -ge "$REQUIRED_PYTHON_MINOR" ]; then
-      PYTHON_CMD="$cmd"
-      info "Python $ver ✓"
-      break
+    minor="$(python_minor "$cmd")" || continue
+    [ "$minor" -ge "$MIN_PYTHON_MINOR" ] || continue
+    if [ "$minor" -gt "$MAX_PYTHON_MINOR" ]; then
+      newer="$cmd"
+      continue
     fi
+    PYTHON_CMD="$cmd"
+    info "Python 3.$minor ✓"
+    break
   done
 
   if [ -z "$PYTHON_CMD" ]; then
     info "Python 3.12 설치 중..."
-    case "$PKG_MANAGER" in
-      apt)
-        $SUDO apt-get update -qq
-        $SUDO apt-get install -y software-properties-common
-        $SUDO add-apt-repository -y ppa:deadsnakes/ppa
-        $SUDO apt-get update -qq
-        $SUDO apt-get install -y python3.12 python3.12-venv
-        ;;
-      dnf)  $SUDO dnf install -y python3.12 ;;
-      brew) brew install python@3.12 ;;
-      *)    error "Python 3.${REQUIRED_PYTHON_MINOR}+ 를 찾을 수 없습니다. 수동 설치 후 다시 실행하세요." ;;
-    esac
-    PYTHON_CMD="python3.12"
-    info "Python 3.12 설치 완료 ✓"
-    return
+    install_python || true
+    if has_cmd python3.12; then
+      PYTHON_CMD="python3.12"
+      info "Python 3.12 설치 완료 ✓"
+    elif [ -n "$newer" ]; then
+      PYTHON_CMD="$newer"
+      warn "Python 3.12를 설치하지 못해 3.$(python_minor "$newer")로 진행합니다. 아직 확인하지 않은 버전이라
+    패키지 설치에 실패할 수 있습니다. 그때는 Python 3.12를 설치한 뒤 다시 실행하세요."
+    else
+      error "Python 3.${MIN_PYTHON_MINOR}~3.${MAX_PYTHON_MINOR}을 찾지 못했고 자동 설치도 실패했습니다.
+  Python 3.12를 설치한 뒤 다시 실행하세요."
+    fi
   fi
 
   # Python은 있는데 venv 모듈이 빠진 배포판이 있다 (Ubuntu deadsnakes 등).
   if [ "$PKG_MANAGER" = "apt" ] && ! "$PYTHON_CMD" -c 'import ensurepip' 2>/dev/null; then
-    local py_minor
-    py_minor="$("$PYTHON_CMD" -c 'import sys; print(sys.version_info.minor)')"
-    $SUDO apt-get install -y "python3.${py_minor}-venv" 2>/dev/null || $SUDO apt-get install -y python3-venv
+    $SUDO apt-get install -y "python3.$(python_minor "$PYTHON_CMD")-venv" 2>/dev/null \
+      || $SUDO apt-get install -y python3-venv
     info "venv 패키지 설치 완료 ✓"
   fi
 }
@@ -324,24 +358,52 @@ sync_repo() {
 }
 
 setup_dirs() {
-  mkdir -p "$INSTALL_DIR/recordings" "$INSTALL_DIR/data" "$INSTALL_DIR/logs"
+  # 녹화와 데이터 폴더는 앱이 직접 만든다. 여기서 만들면 쓰지 않는 빈 폴더가 생겨
+  # 녹화나 데이터가 그 안에 있다고 오해하게 된다.
+  mkdir -p "$INSTALL_DIR/logs"
+}
+
+# 앱이 실제로 녹화를 저장하는 폴더. 상대 경로는 서버를 실행하는 backend/ 기준이라
+# .env만 봐서는 알기 어려우므로 앱의 설정 코드로 구한다.
+recordings_dir() {
+  (cd "$INSTALL_DIR/backend" && "$INSTALL_DIR/.venv/bin/python" -c \
+    'import os; from app.core.config import get_settings; print(os.path.abspath(get_settings().download_dir))' \
+    2>/dev/null) || echo "$INSTALL_DIR/backend/recordings"
 }
 
 build_frontend() {
   step "프론트엔드 빌드"
   # vite.config.ts의 outDir이 ../backend/app/static 이라 결과물이 바로 백엔드로 들어간다.
-  (cd "$INSTALL_DIR/frontend" && npm ci --silent && npm run build)
+  (cd "$INSTALL_DIR/frontend" && npm ci --no-audit --no-fund --loglevel=error && npm run build) \
+    || error "프론트엔드 빌드에 실패했습니다. 위 메시지를 확인한 뒤 다시 설치하세요:
+  bash $INSTALL_DIR/scripts/manage.sh install"
   info "빌드 완료 ✓"
 }
 
 setup_python_env() {
   step "Python 가상환경"
-  local venv="$INSTALL_DIR/.venv"
-  [ -d "$venv" ] || "$PYTHON_CMD" -m venv "$venv"
-  "$venv/bin/pip" install --upgrade pip -q
-  "$venv/bin/pip" install -r "$INSTALL_DIR/backend/requirements.txt" -q
-  "$venv/bin/pip" install --upgrade "yt-dlp[default]" -q
+  local venv="$INSTALL_DIR/.venv" py
+  py="$(venv_python)"
+  if ! venv_usable; then
+    [ -n "$PYTHON_CMD" ] || ensure_python
+    [ ! -d "$venv" ] || warn "가상환경의 Python을 쓸 수 없어 다시 만듭니다."
+    "$PYTHON_CMD" -m venv --clear "$venv"
+  fi
+  "$py" -m pip install --upgrade pip -q
+  "$py" -m pip install -r "$INSTALL_DIR/backend/requirements.txt" -q
+  "$py" -m pip install --upgrade "yt-dlp[default]" -q
   info "의존성 설치 완료 ✓"
+}
+
+ytdlp_version() {
+  "$(venv_python)" -c 'from importlib.metadata import version; print(version("yt-dlp"))' 2>/dev/null || true
+}
+
+# 방송 사이트가 바뀌면 Rookery 코드는 그대로여도 yt-dlp를 새로 받아야 녹화와 다운로드가 된다.
+upgrade_ytdlp() {
+  step "yt-dlp 확인"
+  "$(venv_python)" -m pip install --upgrade "yt-dlp[default]" -q \
+    || warn "yt-dlp를 갱신하지 못했습니다. 지금 버전을 그대로 씁니다."
 }
 
 # 명령을 걸어둘 후보 디렉터리.
@@ -413,13 +475,14 @@ link_self() {
 
 # ── 포트 / 헬스체크 ───────────────────────────────────────────
 current_port() {
-  # config.py의 _resolve_env_file과 같은 규칙 — 프로젝트 루트의 .env를 본다.
-  local f="$INSTALL_DIR/.env"
-  if [ -f "$f" ] && grep -q '^PORT=' "$f" 2>/dev/null; then
-    grep '^PORT=' "$f" | tail -1 | cut -d= -f2 | tr -d '[:space:]'
-  else
-    echo "$DEFAULT_PORT"
+  # config.py의 resolve_env_path와 같은 규칙 — 프로젝트 루트의 .env, 없으면 backend/.env를 본다.
+  local f="$INSTALL_DIR/.env" port=""
+  [ -f "$f" ] || f="$INSTALL_DIR/backend/.env"
+  if [ -f "$f" ]; then
+    # 따옴표로 감쌌거나 뒤에 설명이 붙어 있어도 앱이 읽는 값과 같아야 한다.
+    port="$(sed -n "s/^[[:space:]]*PORT[[:space:]]*=[[:space:]]*[\"']\{0,1\}\([0-9]\{1,5\}\).*/\1/p" "$f" | tail -1)"
   fi
+  echo "${port:-$DEFAULT_PORT}"
 }
 
 wait_for_health() {
@@ -437,6 +500,44 @@ wait_for_health() {
   echo ""
   warn "서버가 아직 응답하지 않습니다. 로그를 확인하세요: $APP_NAME logs"
   return 1
+}
+
+# ── 서비스로 등록하지 않고 실행한 서버 ────────────────────────
+process_cwd() {
+  if [ -d /proc/self ]; then
+    readlink "/proc/$1/cwd" 2>/dev/null || true
+  else
+    lsof -a -p "$1" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p'
+  fi
+}
+
+# 이 설치본의 서버 프로세스를 출력한다. 실행 방법에 따라 명령줄이 다르고(run.py 또는
+# uvicorn app.main), run.py는 흔한 이름이라 작업 폴더까지 봐야 다른 프로그램과 구분된다.
+app_pids() {
+  local root pid
+  root="$(cd "$INSTALL_DIR" && pwd -P)"
+  for pid in $(pgrep -f 'run\.py|uvicorn.*app\.main' 2>/dev/null || true); do
+    case "$(process_cwd "$pid")" in
+      "$root"|"$root/backend") echo "$pid" ;;
+    esac
+  done
+}
+
+# 녹화를 마무리하고 이력을 저장한 뒤 끝나므로 실제로 끝날 때까지 기다린다.
+# 반환값: 0 = 종료함, 1 = 실행 중인 서버가 없음, 2 = 끝나지 않음
+stop_app_processes() {
+  local pids i
+  has_cmd pgrep || error "실행 중인 서버를 찾으려면 pgrep이 필요합니다 (procps 패키지)."
+  pids="$(app_pids)"
+  [ -n "$pids" ] || return 1
+  # shellcheck disable=SC2086  # 프로세스 번호가 여러 개일 수 있다
+  kill $pids 2>/dev/null || $SUDO kill $pids 2>/dev/null || return 2
+  info "녹화를 마무리하고 있습니다. 잠시 기다려 주세요..."
+  for i in $(seq 1 90); do
+    [ -n "$(app_pids)" ] || return 0
+    sleep 1
+  done
+  return 2
 }
 
 app_version() {
@@ -483,6 +584,25 @@ remove_legacy_service() {
   info "구버전 서비스 제거 완료 ✓"
 }
 
+# systemd는 서비스를 멈출 때 기본으로 녹화 프로세스에도 동시에 종료 신호를 보낸다. 그러면
+# 앱은 녹화가 끊긴 것으로 보고 오류로 기록한다. 앱에만 알리고 녹화는 앱이 마무리하게 한다.
+# 예전에 등록한 유닛에는 이 설정이 없는데, 사용자가 고쳤을 수 있는 유닛을 덮어쓰지 않도록
+# 부족한 설정만 따로 얹는다.
+SERVICE_DROPIN_DIR="/etc/systemd/system/${SERVICE_NAME}.service.d"
+SERVICE_DROPIN="${SERVICE_DROPIN_DIR}/rookery-stop.conf"
+
+ensure_graceful_stop() {
+  service_exists || return 0
+  [ "$(systemctl show -p KillMode "$SERVICE_NAME" 2>/dev/null)" = "KillMode=control-group" ] || return 0
+  if $SUDO mkdir -p "$SERVICE_DROPIN_DIR" \
+    && printf '[Service]\nKillMode=mixed\n' | $SUDO tee "$SERVICE_DROPIN" >/dev/null \
+    && $SUDO systemctl daemon-reload; then
+    info "서비스를 멈출 때 녹화를 마무리하도록 설정했습니다 ✓"
+  else
+    warn "서비스 중지 설정을 바꾸지 못했습니다. '$APP_NAME service install' 로 다시 등록하세요."
+  fi
+}
+
 service_install() {
   has_cmd systemctl || { warn "systemd가 없어 서비스 등록을 건너뜁니다."; return 0; }
 
@@ -503,6 +623,8 @@ WorkingDirectory=${INSTALL_DIR}/backend
 ExecStart=${INSTALL_DIR}/.venv/bin/python run.py
 Restart=on-failure
 RestartSec=10
+KillMode=mixed
+TimeoutStopSec=90
 StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=${SERVICE_NAME}
@@ -521,7 +643,9 @@ UNIT
 service_remove() {
   has_cmd systemctl || return 0
   $SUDO systemctl disable --now "$SERVICE_NAME" 2>/dev/null || true
-  $SUDO rm -f "/etc/systemd/system/${SERVICE_NAME}.service"
+  $SUDO rm -f "/etc/systemd/system/${SERVICE_NAME}.service" "$SERVICE_DROPIN"
+  # 사용자가 직접 넣은 설정이 있으면 폴더를 남긴다.
+  $SUDO rmdir "$SERVICE_DROPIN_DIR" 2>/dev/null || true
   $SUDO systemctl daemon-reload
   info "서비스 제거 완료 ✓"
 }
@@ -575,15 +699,25 @@ cmd_update() {
   코드가 갱신되지 않았으므로 서비스는 건드리지 않았습니다." ;;
   esac
 
+  local ytdlp_before ytdlp_after
+  ytdlp_before="$(ytdlp_version)"
   if [ "$updated" -eq 1 ]; then
     detect_os
     ensure_node
     build_frontend
+    setup_python_env
+  elif ! venv_usable; then
+    detect_os
+    setup_python_env
+  else
+    upgrade_ytdlp
+  fi
 
-    step "Python 의존성 갱신"
-    "$(venv_pip)" install -r "$INSTALL_DIR/backend/requirements.txt" -q
-    "$(venv_pip)" install --upgrade "yt-dlp[default]" -q
-    info "갱신 완료 ✓"
+  ytdlp_after="$(ytdlp_version)"
+  if [ "$ytdlp_before" != "$ytdlp_after" ]; then
+    info "yt-dlp ${ytdlp_before:-없음} → ${ytdlp_after:-없음}"
+    # 다운로드 기능은 켜질 때 읽어 둔 yt-dlp를 쓰므로 다시 시작해야 바뀐다.
+    updated=1
   fi
 
   link_self
@@ -599,12 +733,15 @@ cmd_update() {
   fi
 
   if [ "$updated" -eq 0 ]; then
+    ensure_graceful_stop
     return 0
   fi
 
   if service_exists; then
     $SUDO systemctl restart "$SERVICE_NAME"
     info "서비스 재시작 완료 ✓"
+    # 재시작하면서 멈춘 것은 이전 버전이라, 새 설정은 새 버전이 뜬 다음부터 쓴다.
+    ensure_graceful_stop
     wait_for_health "$(current_port)" || true
   else
     warn "서비스로 등록되어 있지 않습니다. '$APP_NAME start' 로 다시 시작하세요."
@@ -631,11 +768,16 @@ cmd_stop() {
   if service_exists; then
     $SUDO systemctl stop "$SERVICE_NAME"
     info "서비스 중지 ✓"
-  elif pkill -f 'uvicorn.*app.main' 2>/dev/null; then
-    info "프로세스 종료 ✓"
-  else
-    warn "실행 중인 프로세스가 없습니다."
+    return 0
   fi
+
+  local rc=0
+  stop_app_processes || rc=$?
+  case "$rc" in
+    0) info "프로세스 종료 ✓" ;;
+    1) warn "실행 중인 프로세스가 없습니다." ;;
+    *) error "서버가 아직 끝나지 않았습니다. 로그를 확인하세요: $APP_NAME logs" ;;
+  esac
 }
 
 cmd_restart() {
@@ -710,15 +852,32 @@ cmd_service() {
 
 cmd_uninstall() {
   require_install
+  local rec root
+  rec="$(recordings_dir)"   # 가상환경을 지우기 전에 구해 둔다.
+  root="$(cd "$INSTALL_DIR" && pwd -P)"
+
   warn "설치 경로: $INSTALL_DIR"
-  warn "녹화 파일(recordings/)과 데이터(data/)는 지우지 않습니다."
+  warn "녹화 파일과 데이터는 지우지 않습니다."
+  echo "    녹화    $rec"
+  echo "    데이터  $INSTALL_DIR/backend/data"
   confirm "계속하시겠습니까?" || { info "취소했습니다."; return 0; }
 
   service_remove
+  # 서비스 없이 켜 둔 서버가 있으면 실행 중인 가상환경을 지우게 된다.
+  if has_cmd pgrep; then
+    stop_app_processes || true
+  fi
   rm -f "$SYSTEM_BINDIR/$APP_NAME" 2>/dev/null || $SUDO rm -f "$SYSTEM_BINDIR/$APP_NAME" 2>/dev/null || true
   rm -f "$USER_BINDIR/$APP_NAME"
   rm -rf "$INSTALL_DIR/.venv"
   info "제거 완료. 저장소와 데이터는 $INSTALL_DIR 에 남아 있습니다."
+  case "$rec/" in
+    "$INSTALL_DIR"/*|"$root"/*)
+      if [ -d "$rec" ]; then
+        warn "녹화 파일도 이 폴더 안에 있습니다. 폴더를 지우려면 먼저 옮기세요: $rec"
+      fi
+      ;;
+  esac
 }
 
 print_done() {
@@ -762,9 +921,6 @@ ${BOLD}최초 설치${NC}
   curl -fsSL $RAW_URL | bash
 
 명령 없이 실행하면 설치되어 있지 않을 때는 설치를, 이미 설치되어 있으면 업데이트를 합니다.
-
-Docker로 띄우는 경우는 이 스크립트를 쓰지 않습니다.
-저장소 루트에서 ${CYAN}docker compose up --build -d${NC} 를 실행하세요 (docs/docker-guide.md).
 
 HELP
 }

@@ -279,6 +279,8 @@ if __name__ == "__main__":
         host=settings.host,
         port=settings.port,
         reload=True,
+        # 열려 있는 대시보드의 연결은 스스로 끝나지 않아, 정하지 않으면 종료와 재시작이 멈춘다.
+        timeout_graceful_shutdown=5,
         # uvicorn이 자기 stderr 핸들러를 달면 INFO가 ERROR로 둔갑한다.
         # app.core.logger._attach_uvicorn_logging 참고.
         log_config=None,

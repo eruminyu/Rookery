@@ -21,6 +21,8 @@ if [ -z "${APP_DIR:-}" ]; then
     done
     APP_DIR="${APP_DIR:-$HOME/rookery}"
 fi
+# 프로세스의 작업 폴더는 실제 경로로 나오므로 비교할 수 있게 맞춘다.
+APP_DIR="$(cd "$APP_DIR" 2>/dev/null && pwd -P || echo "$APP_DIR")"
 
 section() { printf '\n\033[1m── %s ─────────────────────────────\033[0m\n' "$1"; }
 kv()      { printf '  %-26s %s\n' "$1" "$2"; }
@@ -36,6 +38,22 @@ for cand in python3 python; do
     fi
 done
 has_py() { [ -n "$PY" ]; }
+
+# grep -c와 pgrep -c는 0건이어도 0을 출력하면서 실패로 끝난다. `|| echo 0`을 붙이면 0이 두 번 찍힌다.
+count_procs() { pgrep -f "$1" 2>/dev/null | wc -l | tr -d ' '; }
+count_lines() { grep -c "$1" "$2" 2>/dev/null || true; }
+
+# 서버는 실행 방법에 따라 명령줄이 다르다(run.py 또는 uvicorn app.main). run.py는 흔한 이름이라
+# 작업 폴더까지 보고, 폴더를 확인할 수 없으면 일단 센다.
+server_pids() {
+    local pid cwd
+    for pid in $(pgrep -f 'run\.py|uvicorn.*app\.main' 2>/dev/null); do
+        cwd=$(readlink "/proc/$pid/cwd" 2>/dev/null) || cwd=""
+        case "$cwd" in
+            ""|"$APP_DIR"|"$APP_DIR/backend") echo "$pid" ;;
+        esac
+    done
+}
 
 # ── 1. 서비스 응답 ──────────────────────────────────
 section "서비스"
@@ -53,11 +71,12 @@ fi
 
 # ── 2. 실행 중인 프로세스 ───────────────────────────
 section "프로세스"
-kv "uvicorn" "$(pgrep -fc 'uvicorn.*app.main' 2>/dev/null || echo 0)개"
-kv "yt-dlp (녹화/다운로드)" "$(pgrep -fc 'yt-dlp' 2>/dev/null || echo 0)개"
-kv "ffmpeg" "$(pgrep -fc 'ffmpeg' 2>/dev/null || echo 0)개"
+SERVER_PIDS="$(server_pids)"
+kv "서버" "$(printf '%s' "$SERVER_PIDS" | grep -c . || true)개"
+kv "yt-dlp (녹화/다운로드)" "$(count_procs 'yt-dlp')개"
+kv "ffmpeg" "$(count_procs 'ffmpeg')개"
 echo "  ── 가동 시간 ──"
-pgrep -f 'uvicorn.*app.main' 2>/dev/null | head -3 | while read -r pid; do
+printf '%s\n' "$SERVER_PIDS" | grep . | head -3 | while read -r pid; do
     printf '    pid %-8s %s\n' "$pid" "$(ps -o etime= -p "$pid" 2>/dev/null | tr -d ' ')"
 done
 
@@ -159,18 +178,35 @@ fi
 
 # ── 6. 디스크 ───────────────────────────────────────
 section "디스크"
-df -h "$APP_DIR" 2>/dev/null | tail -1 | awk '{printf "  %-26s %s 중 %s 사용 (%s), 여유 %s\n","녹화 파티션",$2,$3,$5,$4}'
-for d in "$APP_DIR/backend/recordings" "$APP_DIR/recordings"; do
-    [ -d "$d" ] && kv "녹화 폴더" "$(du -sh "$d" 2>/dev/null | cut -f1)  ($d)"
-done
+# 저장 경로는 앱과 다른 디스크일 때가 많다. 앱이 있는 디스크를 보여 주면 공간이 바닥난 것을
+# 놓치게 되므로 실행 중인 앱에 실제 경로를 묻는다.
+REC_DIR=""
+if has_py && SETTINGS=$(fetch /api/settings); then
+    REC_DIR=$(SETTINGS_JSON="$SETTINGS" "$PY" -c 'import json, os
+print(json.loads(os.environ["SETTINGS_JSON"]).get("download_dir") or "")' 2>/dev/null)
+fi
+disk() { df -h "$2" 2>/dev/null | tail -1 | awk -v label="$1" '{printf "  %-26s %s 중 %s 사용 (%s), 여유 %s\n",label,$2,$3,$5,$4}'; }
+case "$REC_DIR" in
+    ""|/*) ;;
+    *) REC_DIR="$APP_DIR/backend/$REC_DIR" ;;  # 상대 경로는 앱을 시작한 폴더 기준이다
+esac
+if [ -z "$REC_DIR" ]; then
+    kv "녹화 폴더" "앱이 응답하지 않아 확인할 수 없음"
+    disk "앱 파티션" "$APP_DIR"
+elif [ -d "$REC_DIR" ]; then
+    disk "녹화 파티션" "$REC_DIR"
+    kv "녹화 폴더" "$(du -sh "$REC_DIR" 2>/dev/null | cut -f1)  ($REC_DIR)"
+else
+    kv "녹화 폴더" "아직 없음  ($REC_DIR)"
+fi
 
 # ── 7. 로그 ─────────────────────────────────────────
 section "로그"
 for L in "$APP_DIR/logs/service.log" "$APP_DIR/backend/logs/service.log"; do
     if [ -f "$L" ]; then
         kv "파일" "$L ($(du -h "$L" | cut -f1))"
-        kv "ERROR 총합" "$(grep -c 'ERROR' "$L" 2>/dev/null || echo 0)건"
-        kv "오늘 ERROR" "$(grep -c "^$(date +%Y-%m-%d).*ERROR" "$L" 2>/dev/null || echo 0)건"
+        kv "ERROR 총합" "$(count_lines 'ERROR' "$L")건"
+        kv "오늘 ERROR" "$(count_lines "^$(date +%Y-%m-%d).*ERROR" "$L")건"
         echo "  ── 최근 ERROR 5건 ──"
         grep 'ERROR' "$L" 2>/dev/null | tail -5 | cut -c1-160 | sed 's/^/    /'
     fi
