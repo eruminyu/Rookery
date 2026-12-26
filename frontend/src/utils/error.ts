@@ -17,6 +17,8 @@ const FIELD_NAMES: Record<string, { label: string; unit?: string }> = {
     max_record_retries: { label: "자동 재시도 횟수", unit: "회" },
     vod_max_concurrent: { label: "동시 다운로드 개수", unit: "개" },
     vod_max_speed: { label: "최대 다운로드 속도", unit: "MB/s" },
+    upload_daily_limit_gb: { label: "하루 최대 용량", unit: "GB" },
+    upload_max_speed: { label: "최대 업로드 속도", unit: "MB/s" },
     discord_notify_ttl: { label: "알림 유효 시간", unit: "초" },
     download_dir: { label: "저장 경로" },
     nid_aut: { label: "NID_AUT" },

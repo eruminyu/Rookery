@@ -467,6 +467,29 @@ export function Switch({
     );
 }
 
+/* ── ProgressBar ────────────────────────────────────── */
+
+export function ProgressBar({ value, max, label }: {
+    value: number;
+    max: number;
+    /** 스크린 리더용 이름. */
+    label: string;
+}) {
+    return (
+        <progress
+            value={value}
+            max={max}
+            aria-label={label}
+            className={clsx(
+                "block w-full h-1.5 appearance-none border-0 rounded-full overflow-clip bg-surface-4",
+                "[&::-webkit-progress-bar]:bg-transparent",
+                "[&::-webkit-progress-value]:rounded-full [&::-webkit-progress-value]:bg-[var(--primary)]",
+                "[&::-moz-progress-bar]:rounded-full [&::-moz-progress-bar]:bg-[var(--primary)]",
+            )}
+        />
+    );
+}
+
 /* ── Button ─────────────────────────────────────────── */
 
 type ButtonVariant = "primary" | "secondary" | "ghost" | "danger";

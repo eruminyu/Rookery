@@ -91,6 +91,11 @@ async def get_current_settings():
         "split_download_dirs": settings.split_download_dirs,
         "vod_chzzk_dir": settings.vod_chzzk_dir,
         "vod_external_dir": settings.vod_external_dir,
+        # Google Drive 업로드
+        "upload_enabled": settings.upload_enabled,
+        "upload_remote": settings.upload_remote,
+        "upload_daily_limit_gb": settings.upload_daily_limit_gb,
+        "upload_max_speed": settings.upload_max_speed,
         # TwitCasting 인증 (설정 여부만 — 실제 값은 노출 안 함)
         "twitcasting_client_id": "***" if settings.twitcasting_client_id else None,
         "twitcasting_client_secret": None,

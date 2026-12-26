@@ -108,6 +108,12 @@ export interface Settings {
     // 채팅 설정
     chat_archive_enabled: boolean;
 
+    // Google Drive 업로드 설정
+    upload_enabled: boolean;
+    upload_remote: string;
+    upload_daily_limit_gb: number;
+    upload_max_speed: number;
+
     // Discord 설정
     discord_notification_channel_id?: string;
     discord_command_user_ids?: string;
@@ -182,6 +188,13 @@ export interface ChatSettingsUpdate {
     chat_archive_enabled: boolean;
 }
 
+export interface UploadSettingsUpdate {
+    upload_enabled?: boolean;
+    upload_remote?: string;
+    upload_daily_limit_gb?: number;
+    upload_max_speed?: number;
+}
+
 export interface DiscordSettingsUpdate {
     discord_bot_token?: string;
     discord_notification_channel_id?: string;
@@ -217,6 +230,46 @@ export interface NotificationStatus {
     expired?: number;
     pending?: number;
     transports?: NotificationTransportStatus[];
+}
+
+// ── Upload Types ─────────────────────────────────────────
+
+/** 파일 하나의 상태. retry는 실패해서 다시 올릴 때를 기다리는 중이다. */
+export type UploadFileState = "pending" | "uploading" | "retry" | "done";
+
+export interface UploadStatus {
+    /** blocked는 사람이 고칠 때까지, waiting은 정해진 시각까지 멈춘 상태다. */
+    state: "off" | "paused" | "blocked" | "uploading" | "checking" | "waiting" | "idle";
+    /** 멈추거나 기다리는 이유. */
+    message: string | null;
+    resume_at: string | null;
+    current: {
+        id: number;
+        name: string;
+        path: string;
+        size_bytes: number;
+        sent_bytes: number;
+        speed_bytes: number;
+        eta_seconds: number | null;
+    } | null;
+    sent_24h_bytes: number;
+    /** 한도가 없으면 null. */
+    limit_24h_bytes: number | null;
+    /** 아직 확인하지 않았으면 null. */
+    drive_free_bytes: number | null;
+    totals: Record<UploadFileState, { count: number; bytes: number }>;
+}
+
+export interface UploadFile {
+    id: number;
+    name: string;
+    path: string;
+    size_bytes: number;
+    state: UploadFileState;
+    attempts: number;
+    next_attempt_at: string | null;
+    last_error: string | null;
+    verified_at: string | null;
 }
 
 // ── Chat Log Types ───────────────────────────────────────
@@ -424,6 +477,10 @@ export const api = {
         const res = await client.put("/settings/chat", data);
         return res.data;
     },
+    updateUploadSettings: async (data: UploadSettingsUpdate) => {
+        const res = await client.put("/settings/upload", data);
+        return res.data;
+    },
     updateDiscordSettings: async (data: DiscordSettingsUpdate) => {
         const res = await client.put("/settings/discord", data);
         return res.data;
@@ -509,6 +566,32 @@ export const api = {
     // Stats
     getStats: async (): Promise<StatsResponse> => {
         const res = await client.get<StatsResponse>("/stats/");
+        return res.data;
+    },
+
+    // Uploads
+    getUploadStatus: async () => {
+        const res = await client.get<UploadStatus>("/uploads");
+        return res.data;
+    },
+    getUploadFiles: async (state: UploadFileState) => {
+        const res = await client.get<UploadFile[]>("/uploads/files", { params: { state } });
+        return res.data;
+    },
+    scanUploads: async () => {
+        const res = await client.post<{ added: number }>("/uploads/scan");
+        return res.data;
+    },
+    pauseUploads: async () => {
+        const res = await client.post<UploadStatus>("/uploads/pause");
+        return res.data;
+    },
+    resumeUploads: async () => {
+        const res = await client.post<UploadStatus>("/uploads/resume");
+        return res.data;
+    },
+    retryUpload: async (id: number) => {
+        const res = await client.post<UploadStatus>(`/uploads/${id}/retry`);
         return res.data;
     },
 

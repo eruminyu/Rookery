@@ -8,12 +8,13 @@
   media.py          다운로드·VOD·채팅
   auth.py           쿠키와 인증 상태
   notifications.py  Discord와 알림
+  upload.py         Google Drive 업로드
   _shared.py        여러 도메인이 함께 쓰는 헬퍼와 허용값
 """
 
 from fastapi import APIRouter
 
-from app.api.settings import auth, general, media, notifications
+from app.api.settings import auth, general, media, notifications, upload
 
 # prefix는 각 도메인 라우터가 들고 있다 — 빈 경로(GET /api/settings)를
 # prefix 없는 라우터에는 달 수 없기 때문이다.
@@ -24,5 +25,6 @@ router.include_router(general.router)
 router.include_router(media.router)
 router.include_router(auth.router)
 router.include_router(notifications.router)
+router.include_router(upload.router)
 
 __all__ = ["router"]

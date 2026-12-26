@@ -44,12 +44,20 @@ from app.api.archive import router as archive_router
 from app.api.tags import router as tags_router
 from app.api.events import router as events_router
 from app.api.system import router as system_router
+from app.api.uploads import router as uploads_router
 
 # ── 전역 인스턴스 ────────────────────────────────────────
 _recorder_service: RecorderService | None = None
 _updater_service: UpdaterService | None = None
 _notification_service: NotificationService | None = None
 _upload_service: UploadService | None = None
+
+
+def get_upload_service() -> UploadService:
+    """UploadService 인스턴스를 반환한다. (DI용)"""
+    if _upload_service is None:
+        raise RuntimeError("UploadService가 초기화되지 않았습니다.")
+    return _upload_service
 
 
 def get_notification_service() -> NotificationService:
@@ -232,6 +240,7 @@ app.include_router(archive_router)
 app.include_router(tags_router)
 app.include_router(events_router)
 app.include_router(system_router)
+app.include_router(uploads_router)
 
 
 # ── 헬스 체크 ────────────────────────────────────────────

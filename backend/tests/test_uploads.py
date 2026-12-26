@@ -688,6 +688,79 @@ class TestReports:
         assert [f["name"] for f in service.list_files(UploadState.DONE, 10)] == ["b.ts", "a.ts"]
 
 
+class TestApi:
+    @pytest.fixture
+    def api(self, client, drive, tmp_path):
+        """업로드를 끈 채로 시작한 앱. 저장 폴더에 영상이 하나 있다."""
+        import app.main as main_module
+
+        main_module.get_upload_service()._make_client = drive.make_client
+        write(tmp_path / "recordings" / "a.ts", age=HOUR)
+        return client
+
+    @staticmethod
+    def _wait_for(api, state: str) -> dict:
+        deadline = time.monotonic() + 5
+        while (status := api.get("/api/uploads").json())["state"] != state:
+            assert time.monotonic() < deadline, status
+            time.sleep(0.01)
+        return status
+
+    def test_turning_it_on_uploads_what_is_already_there(self, api, drive, tmp_path):
+        assert api.get("/api/uploads").json()["state"] == "off"
+        assert api.post("/api/uploads/scan").status_code == 409
+
+        response = api.put("/api/settings/upload", json={
+            "upload_enabled": True, "upload_remote": " gdrive: ", "upload_daily_limit_gb": 500,
+        })
+        assert response.status_code == 200
+        deadline = time.monotonic() + 5
+        while not (done := api.get("/api/uploads/files", params={"state": "done"}).json()):
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+
+        assert [file["name"] for file in done] == ["a.ts"]
+        assert drive.uploads == ["a.ts"]
+        assert self._wait_for(api, "idle")["limit_24h_bytes"] == 500 * 10**9
+        settings = api.get("/api/settings").json()
+        assert (settings["upload_enabled"], settings["upload_remote"]) == (True, "gdrive:")
+        saved = (tmp_path / ".env").read_text("utf-8")
+        assert "UPLOAD_ENABLED=true" in saved and "UPLOAD_DAILY_LIMIT_GB=500" in saved
+
+    def test_drive_that_cannot_be_used_is_refused(self, api, drive, tmp_path):
+        drive.check_error = RcloneError(FailureKind.BLOCKED, "'gdrive'이라는 저장소가 없습니다.")
+        response = api.put(
+            "/api/settings/upload", json={"upload_enabled": True, "upload_remote": "gdrive:"}
+        )
+        assert response.status_code == 400
+        assert "저장소가 없습니다" in response.json()["detail"]
+        assert api.get("/api/settings").json()["upload_enabled"] is False
+        assert not (tmp_path / ".env").exists()
+
+    def test_other_settings_do_not_need_the_drive(self, api, drive):
+        assert api.put("/api/settings/upload", json={"upload_max_speed": 20}).status_code == 200
+        assert drive.connected == []
+        # 줄바꿈이 들어간 값은 .env에 다른 설정을 끼워 넣을 수 있다.
+        response = api.put("/api/settings/upload", json={"upload_remote": "a:\nRCLONE_PATH=x"})
+        assert response.status_code == 400
+
+    def test_pause_resume_and_retry(self, api, drive):
+        drive.errors = [(0, RcloneError(FailureKind.FILE, "덮어쓰지 않았습니다."))]
+        assert api.post("/api/uploads/pause").json()["state"] == "off"
+        api.put("/api/settings/upload", json={"upload_enabled": True, "upload_remote": "gdrive:"})
+        self._wait_for(api, "paused")
+        assert drive.uploads == []
+
+        api.post("/api/uploads/resume")
+        while not (failed := api.get("/api/uploads/files", params={"state": "retry"}).json()):
+            time.sleep(0.01)
+        assert failed[0]["last_error"] == "덮어쓰지 않았습니다."
+        assert api.post("/api/uploads/9999/retry").status_code == 404
+        assert api.post(f"/api/uploads/{failed[0]['id']}/retry").status_code == 200
+        while not drive.uploads:
+            time.sleep(0.01)
+
+
 class TestRecordingComesFirst:
     """녹화를 마무리하는 쪽에서 부르는 enqueue()는 어떤 경우에도 예외를 던지면 안 된다."""
 

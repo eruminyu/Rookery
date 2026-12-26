@@ -3,6 +3,7 @@ import { useBlocker } from "react-router-dom";
 import {
     AlertTriangle,
     Bell,
+    CloudUpload,
     Download,
     Info,
     KeyRound,
@@ -20,15 +21,17 @@ import { GeneralTab } from "../components/settings/GeneralTab";
 import { InfoTab } from "../components/settings/InfoTab";
 import { NotificationsTab } from "../components/settings/NotificationsTab";
 import { SystemTab } from "../components/settings/SystemTab";
+import { UploadTab } from "../components/settings/UploadTab";
 import { useConfirm } from "../components/ui/ConfirmModal";
 import { AlertBanner, Badge, Button, Card, PageHeader } from "../components/ui/primitives";
 import { useToast } from "../components/ui/Toast";
 
-type TabId = "general" | "download" | "auth" | "notifications" | "appearance" | "system" | "info";
+type TabId = "general" | "download" | "upload" | "auth" | "notifications" | "appearance" | "system" | "info";
 
 const TABS: { id: TabId; label: string; icon: LucideIcon }[] = [
     { id: "general", label: "일반", icon: SettingsIcon },
     { id: "download", label: "다운로드", icon: Download },
+    { id: "upload", label: "업로드", icon: CloudUpload },
     { id: "auth", label: "인증", icon: KeyRound },
     { id: "notifications", label: "알림", icon: Bell },
     { id: "appearance", label: "외관", icon: Palette },
@@ -37,11 +40,12 @@ const TABS: { id: TabId; label: string; icon: LucideIcon }[] = [
 ];
 
 /** 서버 설정을 고쳐 저장하는 탭. 나머지 탭은 설정을 불러오지 못해도 쓸 수 있다. */
-const SERVER_TABS: TabId[] = ["general", "download", "auth", "notifications"];
+const SERVER_TABS: TabId[] = ["general", "download", "upload", "auth", "notifications"];
 
 const EMPTY_DIRTY: Record<TabId, boolean> = {
     general: false,
     download: false,
+    upload: false,
     auth: false,
     notifications: false,
     appearance: false,
@@ -137,7 +141,7 @@ export default function Settings() {
                 description="녹화 방식과 인증, 알림, 화면 테마 및 시스템 동작을 구성합니다."
                 meta={(
                     <>
-                        <Badge tone="neutral">7 sections</Badge>
+                        <Badge tone="neutral">{TABS.length} sections</Badge>
                         {hasDirtyTab && <Badge tone="warn">저장하지 않은 변경사항</Badge>}
                         {updateAvailable && <Badge tone="ok">업데이트 가능</Badge>}
                     </>
@@ -169,7 +173,7 @@ export default function Settings() {
                 >
                     {settings
                         ? "설정을 다시 불러오지 못했습니다. 화면의 값이 서버에 저장된 값과 다를 수 있습니다."
-                        : "설정을 불러오지 못했습니다. 지금 저장하면 기본값으로 덮어쓰게 되므로 일반·다운로드·인증·알림 탭을 잠가 두었습니다."}
+                        : "설정을 불러오지 못했습니다. 지금 저장하면 기본값으로 덮어쓰게 되므로 일반·다운로드·업로드·인증·알림 탭을 잠가 두었습니다."}
                 </AlertBanner>
             )}
 
@@ -183,6 +187,7 @@ export default function Settings() {
             {/* 서버 값을 모르는 채로 폼을 그리면 기본값이 저장될 수 있어, 불러온 뒤에만 그린다. */}
             {settings && activeTab === "general" && <GeneralTab settings={settings} onSaved={loadSettings} onDirtyChange={(dirty) => setTabDirty("general", dirty)} />}
             {settings && activeTab === "download" && <DownloadTab settings={settings} onSaved={loadSettings} onDirtyChange={(dirty) => setTabDirty("download", dirty)} />}
+            {settings && activeTab === "upload" && <UploadTab settings={settings} onSaved={loadSettings} onDirtyChange={(dirty) => setTabDirty("upload", dirty)} />}
             {settings && activeTab === "auth" && <AuthTab settings={settings} onSaved={loadSettings} onDirtyChange={(dirty) => setTabDirty("auth", dirty)} />}
             {settings && activeTab === "notifications" && <NotificationsTab settings={settings} onSaved={loadSettings} onDirtyChange={(dirty) => setTabDirty("notifications", dirty)} />}
             {activeTab === "appearance" && <AppearanceTab settings={settings} onSaved={loadSettings} onDirtyChange={(dirty) => setTabDirty("appearance", dirty)} />}
