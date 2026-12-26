@@ -6,9 +6,20 @@
 ![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=111827)
 ![License](https://img.shields.io/badge/license-MIT-64748B)
 
-치지직, TwitCasting, X Spaces, YouTube 라이브를 한 화면에서 감시하고 자동 녹화하는 개인용 미디어 아카이빙 워크스페이스입니다. VOD 다운로드, 채팅 보관, 통계, 시스템 로그와 Discord 알림까지 하나의 웹 UI에서 관리합니다.
+치지직, TwitCasting, X Spaces, YouTube 라이브를 한 화면에서 감시하고 자동 녹화하는 개인용 미디어 아카이빙 워크스페이스입니다. VOD 다운로드, 채팅 보관, 통계, 시스템 로그, Discord 알림과 Google Drive 업로드까지 하나의 웹 UI에서 관리합니다.
 
 > 이 프로젝트는 개인 소장 용도로 제작되었습니다. 사용자는 각 플랫폼의 약관과 저작권법을 확인하고 준수해야 합니다.
+
+## 바로가기
+
+| 하려는 일 | 읽을 곳 |
+|---|---|
+| **설치** | [Windows](#windows) · [윈도우가 실행을 막을 때](#윈도우가-실행을-막을-때) · [Linux / macOS](#linux--macos) · [소스에서 실행](#소스에서-실행) |
+| **업데이트** | [업데이트 방법](#업데이트) · [변경 이력](docs/CHANGELOG.md) |
+| **플랫폼 연결** | [치지직](#치지직) · [TwitCasting](#twitcasting) · [X Spaces](#x-spaces) · [YouTube](#youtube) |
+| **Google Drive 업로드** | [내 계정으로 연결하기](#google-drive) · [자세한 가이드](docs/drive-upload-guide.md) |
+| **Discord** | [알림 설정](#discord) · [명령 목록](#discord-알림) |
+| **문제가 생겼을 때** | [문제 해결](#문제-해결) · [설정과 데이터 위치](#설정과-데이터) |
 
 ## 최신 UI
 
@@ -107,13 +118,12 @@ Bot은 원격 제어가 필요할 때만 펼치는 선택 항목입니다.
 
 ### Google Drive 업로드
 
-- 설정 화면에서 본인의 Google 계정으로 로그인해 연결 (화면이 없는 서버도 휴대폰으로 로그인)
-- 끝난 녹화와 VOD를 하나씩 자동 업로드하고 크기와 MD5 확인
+- 끝난 녹화와 VOD를 본인의 Google Drive에 하나씩 자동 업로드하고 크기와 MD5 확인
 - 저장 폴더에 이미 있는 영상도 오래된 것부터 업로드
 - 하루 최대 용량과 속도 제한, 일시정지, 실패한 파일 재시도
 - 원본은 지우지 않으며, Drive에서 파일을 옮기거나 이름을 바꿔도 다시 올리지 않음
 
-기본은 꺼져 있습니다. 켜는 방법은 [Google Drive 업로드 가이드](docs/drive-upload-guide.md), Google 계정을 어떻게 쓰는지는 [개인정보 처리방침](docs/privacy.md)을 참고하세요.
+기본은 꺼져 있습니다. 쓰려면 처음 한 번 본인의 Google 계정으로 로그인해 Drive를 연결합니다. 방법은 [Google Drive 연결](#google-drive)에 있습니다.
 
 ### Discord 알림
 
@@ -167,14 +177,14 @@ Python을 별도로 설치하지 않고 사용할 수 있는 방법입니다. [R
 1. 받은 exe나 압축을 푼 폴더의 `Rookery.exe`를 열고 의존성 안내를 따릅니다.
 2. 자동으로 열리는 브라우저 또는 `http://localhost:8000`에 접속합니다.
 
+앱이 `Rookery.exe` 옆 `bin/`에 둔 yt-dlp는 나온 지 30일이 지나면 자동으로 최신 버전으로 바뀝니다. 직접 설치해 PATH에 둔 yt-dlp는 건드리지 않습니다.
+
+#### 윈도우가 실행을 막을 때
+
 exe는 서명되지 않은 파일이라 처음 열 때 윈도우가 막을 수 있습니다.
 
 - **"Windows의 PC 보호" 창이 나오면** 소스를 확인한 뒤 신뢰할 수 있을 때만 **추가 정보 → 실행**을 선택하세요.
 - **"스마트 앱 컨트롤이 안전하지 않을 수 있는 앱을 차단했습니다" 창이 나오면** zip을 받으세요. 스마트 앱 컨트롤에는 앱 하나만 허용하는 방법이 없지만, zip은 파이썬 재단이 서명한 파이썬으로 앱을 실행하므로 끄지 않아도 됩니다. 그래서 zip의 `Rookery.exe`는 아이콘이 파이썬 모양이고 방화벽 창에도 Python으로 나옵니다.
-
-새 버전으로 올릴 때는 앱을 종료하고 새 exe를 기존 exe와 같은 폴더에 둔 뒤 실행합니다. zip은 기존 폴더에서 `app` 폴더만 지우고 새 zip의 내용을 덮어씁니다. 설정과 데이터는 그대로 남습니다.
-
-앱이 `Rookery.exe` 옆 `bin/`에 둔 yt-dlp는 나온 지 30일이 지나면 자동으로 최신 버전으로 바뀝니다. 직접 설치해 PATH에 둔 yt-dlp는 건드리지 않습니다.
 
 ### Linux / macOS
 
@@ -202,6 +212,17 @@ curl -fsSL https://raw.githubusercontent.com/eruminyu/Rookery/main/scripts/manag
 ```
 
 자세한 내용은 [Linux 설치 가이드](docs/linux-guide.md)를 참고하세요.
+
+### 업데이트
+
+새 버전이 나왔는지는 **설정 → 시스템**의 **업데이트 확인**에서 볼 수 있습니다. 업데이트해도 설정과 데이터는 그대로 남습니다.
+
+| 설치한 방법 | 업데이트하는 방법 |
+|---|---|
+| Windows exe | 앱을 종료하고 새 exe를 기존 exe와 같은 폴더에 둔 뒤 실행합니다. |
+| Windows zip | 앱을 종료하고 기존 폴더에서 `app` 폴더만 지운 뒤 새 zip의 내용을 덮어씁니다. |
+| Linux / macOS | `rookery update`를 실행합니다. |
+| 소스 (Windows) | `scripts\manage.bat update`를 실행합니다. |
 
 ## 소스에서 실행
 
@@ -299,6 +320,34 @@ npm run dev
 
 Bot 토큰과 알림 채널 ID 또는 Webhook URL 중 하나를 입력합니다. 명령은 슬래시 커맨드 전용이므로 Message Content Intent를 켤 필요가 없습니다. 알림만 필요하다면 Bot 없이 Webhook URL만 설정해도 됩니다.
 
+### Google Drive
+
+끝난 녹화와 VOD를 Google Drive에 자동으로 올릴 때만 필요합니다. **사용자마다 자기 Google 계정으로 로그인해 자기 Drive에 연결합니다.** 로그인 정보는 Rookery를 실행하는 컴퓨터에만 저장됩니다. 아래 순서는 처음 한 번만 하면 됩니다.
+
+1. **Google 클라이언트 ID 만들기.** 전송을 맡는 프로그램 [rclone](https://rclone.org/)이 Drive에 접속할 때 쓰는 ID이고 무료입니다.
+   - Drive를 쓸 계정으로 [개인용(Personal) 앱 만들기](https://console.cloud.google.com/auth/overview/personal)를 열어 새 프로젝트를 만들고, 앱 유형은 **데스크톱 앱**(Desktop app)으로 고릅니다.
+   - 나온 **클라이언트 ID**와 **클라이언트 비밀번호**(client secret)를 적어 둡니다. 비밀번호는 창을 닫으면 다시 볼 수 없습니다.
+   - [Google Drive API 켜기](https://console.cloud.google.com/apis/enableflow;apiid=drive.googleapis.com)를 열어 방금 만든 프로젝트를 고르고 켭니다.
+2. **앱에서 켜기.** **설정 → 업로드**에서 **자동 업로드**를 켜고, Drive 이름에 `gdrive:Rookery`를 적어 저장합니다. `Rookery`는 올릴 폴더이고 바꿔도 됩니다. 앱이 rclone(약 30MB)을 내려받은 뒤 "**rclone에 등록되지 않은 이름입니다**"라고 나오면 정상입니다.
+3. **내 계정으로 로그인하기.** 아래 명령에서 `클라이언트ID`와 `비밀번호`를 1번의 값으로 바꿔 실행합니다. 브라우저가 열리면 1번의 계정으로 로그인해 허용합니다.
+
+   Windows는 `Rookery.exe`가 있는 폴더의 주소창에 `cmd`를 입력해서 연 창에서 실행합니다.
+
+   ```bat
+   bin\rclone.exe config create gdrive drive scope=drive client_id=클라이언트ID client_secret=비밀번호 --no-output
+   ```
+
+   Linux와 macOS는 설치 폴더에서 실행합니다. 서버라면 [Linux 서버에서 로그인하는 방법](docs/drive-upload-guide.md#linux-서버에서-3단계를-할-때)을 먼저 보세요.
+
+   ```bash
+   ./bin/rclone config create gdrive drive scope=drive client_id=클라이언트ID client_secret=비밀번호 --no-output
+   ```
+4. **다시 저장하기.** 명령을 실행한 창의 마지막 줄에 `Got code`가 나오면 앱으로 돌아가 한 번 더 저장합니다. Drive에 접속되는지 확인하고 올리기 시작합니다.
+
+켜면 저장 폴더에 이미 있는 영상도 올리고, 원본은 지우지 않습니다. 이미 rclone에 등록해 둔 Drive가 있으면 2번에서 그 이름을 적고 저장하면 끝입니다.
+
+위 명령은 rclone에 Drive 전체를 보고 바꿀 수 있는 권한을 줍니다. 권한을 줄이는 방법, 하루 한도, 연결 끊기, 문제 해결은 [Google Drive 업로드 가이드](docs/drive-upload-guide.md)에 있습니다.
+
 ## 설정과 데이터
 
 서버 설정은 프로젝트 루트의 `.env`를 사용합니다. Windows exe와 zip은 `Rookery.exe` 옆 `.env`를 사용합니다. 대부분의 항목은 웹 설정 화면에서 저장할 수 있습니다.
@@ -323,7 +372,6 @@ MONITOR_INTERVAL=30
 | 경로 | 내용 |
 |---|---|
 | `backend/data/rookery.db` | 채널, 녹화·VOD 이력, 태그, 알림 큐, 업로드 대기열 |
-| `backend/data/rclone.conf` | Google Drive 로그인 정보. 앱에서 로그인했을 때만 생깁니다. |
 | `recordings/` | 기본 녹화·다운로드 파일. 앱을 시작한 폴더 아래에 생기므로 `rookery` 명령으로 실행하면 `backend/recordings/` |
 | `logs/` | 서비스 로그 (프로젝트 루트 기준) |
 | `{DOWNLOAD_DIR}/x_spaces_urls/` | 캡처된 X Spaces master URL 백업 |
@@ -396,6 +444,13 @@ FFmpeg 6 이상과 yt-dlp를 시스템 PATH에 추가하거나 프로젝트 또�
 <summary>연령 제한 치지직 방송을 녹화할 수 없습니다.</summary>
 
 Settings → 인증에서 `NID_AUT`, `NID_SES`를 새 값으로 저장한 뒤 검증하세요. 네이버 로그인 쿠키는 주기적으로 만료됩니다.
+
+</details>
+
+<details>
+<summary>Google Drive 업로드가 시작되지 않거나 멈췄습니다.</summary>
+
+설정 → 업로드에 나온 문구를 [가이드의 문제 해결 표](docs/drive-upload-guide.md#문제-해결)에서 찾아 그대로 하세요. 처음 켜는 중이었으면 다시 저장하고, 올리다가 멈췄으면 **다시 시작**을 누릅니다.
 
 </details>
 
