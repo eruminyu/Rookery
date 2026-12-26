@@ -675,6 +675,15 @@ def _has_files(folder: Path) -> bool:
         return False
 
 
+def _is_junction(path: str) -> bool:
+    """Windows의 정션인지. os.path.isjunction은 Python 3.12부터 있어 직접 확인한다."""
+    try:
+        tag = getattr(os.lstat(path), "st_reparse_tag", 0)
+    except OSError:
+        return False
+    return bool(tag) and tag == stat.IO_REPARSE_TAG_MOUNT_POINT
+
+
 def _find_videos(
     folders: list[Path], busy: tuple[str, ...], written_before: float, cancelled: threading.Event
 ) -> list[tuple[str, int, int]]:
@@ -691,7 +700,7 @@ def _find_videos(
                 name for name in subfolders
                 if name[0] != "." and name not in _SKIPPED_FOLDERS
                 # 심볼릭 링크는 os.walk가 건너뛰지만 Windows의 정션은 따라간다.
-                and not os.path.isjunction(os.path.join(parent, name))
+                and not _is_junction(os.path.join(parent, name))
             ]
             for name in names:
                 stem, suffix = os.path.splitext(name)
