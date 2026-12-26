@@ -252,6 +252,33 @@ export function CollapsibleCard({
     );
 }
 
+/* ── Disclosure ─────────────────────────────────────── */
+
+/**
+ * 카드 안에서 일부 사용자에게만 필요한 항목을 접어 두는 줄.
+ *
+ * 접힌 내용도 브라우저의 페이지 내 찾기에 걸리도록 <details>를 쓴다.
+ */
+export function Disclosure({
+    title,
+    defaultOpen = false,
+    children,
+}: {
+    title: string;
+    defaultOpen?: boolean;
+    children: ReactNode;
+}) {
+    return (
+        <details open={defaultOpen} className="group">
+            <summary className="flex items-center gap-1.5 w-fit cursor-pointer list-none [&::-webkit-details-marker]:hidden text-[13px] font-medium text-ink-muted hover:text-ink">
+                {title}
+                <ChevronDown className="w-4 h-4 text-ink-faint transition-transform group-open:rotate-180" />
+            </summary>
+            <div className="pt-4">{children}</div>
+        </details>
+    );
+}
+
 /* ── Field ──────────────────────────────────────────── */
 
 /** 라벨 + 설명 + 컨트롤을 세로로 묶는 기본 폼 행. */

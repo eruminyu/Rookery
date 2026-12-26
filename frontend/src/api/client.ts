@@ -260,6 +260,19 @@ export interface UploadStatus {
     totals: Record<UploadFileState, { count: number; bytes: number }>;
 }
 
+/** 앱에서 로그인한 업로드용 Google 계정. */
+export interface DriveAccount {
+    /** 이 버전에 Google 로그인이 들어 있는지. */
+    available: boolean;
+    connected: boolean;
+    /** 연결하지 않았으면 null. 주소를 알 수 없는 계정이면 빈 문자열. */
+    email: string | null;
+    /** 사용자가 Google 페이지에 코드를 입력하기를 기다리는 로그인. */
+    login: { code: string; url: string; expires_in_seconds: number } | null;
+    /** 마지막 로그인이 실패한 이유. */
+    error: string | null;
+}
+
 export interface UploadFile {
     id: number;
     name: string;
@@ -615,6 +628,22 @@ export const api = {
     },
     retryUpload: async (id: number) => {
         const res = await client.post<UploadStatus>(`/uploads/${id}/retry`);
+        return res.data;
+    },
+    getDriveAccount: async () => {
+        const res = await client.get<DriveAccount>("/uploads/account");
+        return res.data;
+    },
+    startDriveLogin: async () => {
+        const res = await client.post<DriveAccount>("/uploads/account/login");
+        return res.data;
+    },
+    cancelDriveLogin: async () => {
+        const res = await client.delete<DriveAccount>("/uploads/account/login");
+        return res.data;
+    },
+    disconnectDrive: async () => {
+        const res = await client.delete<DriveAccount>("/uploads/account");
         return res.data;
     },
 

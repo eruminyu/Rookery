@@ -4,8 +4,11 @@ import { api, type Settings as SettingsType } from "../../api/client";
 import { useSettingDraft } from "../../hooks/useSettingDraft";
 import { useSettingsSave } from "../../hooks/useSettingsSave";
 import { checkInputs } from "../../utils/form";
-import { Button, Card, CardHeader, Field, Input, NumberField, SettingRow, Switch } from "../ui/primitives";
+import { Button, Card, CardHeader, Disclosure, Field, Input, NumberField, SettingRow, Switch } from "../ui/primitives";
+import { GoogleAccountBox } from "./GoogleAccountBox";
 import { UploadStatusCard } from "./UploadStatusCard";
+
+const GUIDE_URL = "https://github.com/eruminyu/Rookery/blob/main/docs/drive-upload-guide.md";
 
 interface Props {
     settings: SettingsType | null;
@@ -34,6 +37,10 @@ export function UploadTab({ settings, onSaved, onDirtyChange }: Props) {
 
     useEffect(() => onDirtyChange?.(dirty), [dirty, onDirtyChange]);
 
+    // 이름을 적는 도중에 계정 상자가 사라져 입력칸이 밀리지 않도록, 저장된 뒤에 바꾼다.
+    // 이름을 지웠을 때는 저장하기 전에 로그인해야 하므로 바로 보여준다.
+    const usesOwnRclone = !!settings?.upload_remote && !!remote.trim();
+
     const handleSave = () => {
         if (!checkInputs(dailyLimitRef.current, maxSpeedRef.current)) return;
         save({
@@ -54,20 +61,25 @@ export function UploadTab({ settings, onSaved, onDirtyChange }: Props) {
                 <CardHeader
                     icon={CloudUpload}
                     title="Google Drive 업로드"
-                    description={<>끝난 녹화와 VOD를 Google Drive에 하나씩 올립니다. 원본 파일은 지우지 않습니다. 켜기 전에 rclone 설치와 로그인이 필요합니다. <a href="https://github.com/eruminyu/Rookery/blob/main/docs/drive-upload-guide.md" target="_blank" rel="noopener noreferrer" className="text-[var(--primary)] hover:underline">준비 방법</a></>}
+                    description={<>끝난 녹화와 VOD를 내 Google Drive에 하나씩 올립니다. 원본 파일은 지우지 않습니다. <a href={GUIDE_URL} target="_blank" rel="noopener noreferrer" className="text-[var(--primary)] hover:underline">사용 방법</a></>}
                 />
                 <SettingRow
                     label="자동 업로드"
-                    hint="켜면 저장 폴더에 이미 있는 영상도 오래된 것부터 올립니다."
+                    hint="켜면 저장 폴더에 이미 있는 영상도 오래된 것부터 올립니다. 처음 켤 때 업로드 프로그램 rclone(약 30MB)을 내려받습니다."
                     control={<Switch checked={enabled} onChange={setEnabled} label="자동 업로드" />}
                 />
-                <Field
-                    label="Drive 이름"
-                    htmlFor={remoteId}
-                    hint="rclone에 등록한 이름입니다. 폴더를 붙이면 그 안에 올립니다. (예: gdrive:녹화)"
-                >
-                    <Input id={remoteId} value={remote} onChange={(event) => setRemote(event.target.value)} placeholder="gdrive:" autoComplete="off" spellCheck={false} />
-                </Field>
+                {usesOwnRclone ? enabled && (
+                    <p className="text-[13px] text-ink-muted leading-relaxed wrap-anywhere">
+                        직접 설정한 rclone의 <span className="font-mono">{settings.upload_remote}</span>에 올립니다.
+                        앱에서 로그인한 계정으로 바꾸려면 아래에서 Drive 이름을 지우세요.
+                    </p>
+                ) : (
+                    <GoogleAccountBox
+                        enabled={enabled}
+                        needsSave={enabled && !settings?.upload_enabled}
+                        onDisconnected={onSaved}
+                    />
+                )}
                 <NumberField
                     ref={dailyLimitRef}
                     label="하루 최대 용량 (GB)"
@@ -86,6 +98,15 @@ export function UploadTab({ settings, onSaved, onDirtyChange }: Props) {
                     value={maxSpeed}
                     onChange={setMaxSpeed}
                 />
+                <Disclosure title="직접 설정한 rclone 쓰기 (고급)" defaultOpen={!!settings?.upload_remote}>
+                    <Field
+                        label="Drive 이름"
+                        htmlFor={remoteId}
+                        hint={<>이 컴퓨터의 rclone에 등록한 이름입니다. 적으면 앱에서 로그인한 계정 대신 여기에 올립니다. 폴더를 붙이면 그 안에 올립니다. (예: gdrive:녹화) <a href={`${GUIDE_URL}#직접-설정한-rclone-쓰기`} target="_blank" rel="noopener noreferrer" className="text-[var(--primary)] hover:underline">준비 방법</a></>}
+                    >
+                        <Input id={remoteId} value={remote} onChange={(event) => setRemote(event.target.value)} placeholder="gdrive:" autoComplete="off" spellCheck={false} />
+                    </Field>
+                </Disclosure>
                 <Button variant="primary" icon={Save} loading={saving} onClick={handleSave} className="w-full">
                     {saving ? "Drive 확인 후 저장 중..." : "업로드 설정 저장"}
                 </Button>
