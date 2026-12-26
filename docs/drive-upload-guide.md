@@ -15,9 +15,11 @@
 
 전송은 [rclone](https://rclone.org/)이라는 프로그램이 맡습니다. 처음 한 번만 본인의 Drive를 rclone에 등록하면 됩니다. 이미 등록해 둔 Drive가 있으면 2단계에서 그 이름을 적고 저장하면 끝입니다.
 
-### 1단계: Google 클라이언트 ID 만들기
+### 1단계: Google 클라이언트 ID 만들기 (선택)
 
-rclone이 Drive에 접속할 때 쓰는 ID이고 무료입니다. rclone 사용자가 함께 쓰는 공용 ID도 있지만 [2027년 4월 1일부터 속도가 크게 제한되므로](https://forum.rclone.org/t/google-drive-and-google-photos-users-action-required/54005/28) 본인의 것을 만듭니다.
+rclone이 Drive에 접속할 때 쓰는 ID이고 무료입니다.
+
+**건너뛰고 2단계부터 해도 됩니다.** 그러면 rclone 사용자가 함께 쓰는 공용 ID로 연결됩니다. 다만 공용 ID는 [2027년 4월 1일부터 속도가 크게 제한됩니다](https://forum.rclone.org/t/google-drive-and-google-photos-users-action-required/54005/28). 나중에 1단계를 하고 3단계의 명령을 다시 실행하면 본인 ID로 바뀌고, 이미 올린 파일은 다시 올리지 않습니다.
 
 1. **Drive를 쓸 Google 계정으로** [개인용(Personal) 앱 만들기](https://console.cloud.google.com/auth/overview/personal)를 엽니다. 여기서 만든 ID로는 이 계정만 로그인할 수 있습니다.
 2. 새 프로젝트를 만들고, 앱 유형은 **데스크톱 앱**(Desktop app)으로 고릅니다. 약관에 동의하고 계속합니다.
@@ -32,21 +34,21 @@ rclone이 Drive에 접속할 때 쓰는 ID이고 무료입니다. rclone 사용�
 
 ### 3단계: 내 Drive 등록하기
 
-아래 명령에서 `클라이언트ID`와 `비밀번호`를 1단계의 값으로 바꿔 실행합니다.
+아래 명령을 실행합니다. **1단계에서 ID를 만들었으면** 명령 끝에 한 칸 띄우고 `client_id=클라이언트ID client_secret=비밀번호`를 이어 적습니다. 두 값은 1단계에서 적어 둔 것으로 바꿉니다.
 
 Windows는 `Rookery.exe`가 있는 폴더의 주소창에 `cmd`를 입력해서 연 창에서 실행합니다.
 
 ```bat
-bin\rclone.exe config create gdrive drive scope=drive client_id=클라이언트ID client_secret=비밀번호 --no-output
+bin\rclone.exe config create gdrive drive scope=drive --no-output
 ```
 
 Linux와 macOS는 설치 폴더에서 실행합니다. 서버라면 [아래 설명](#linux-서버에서-3단계를-할-때)을 먼저 보세요.
 
 ```bash
-./bin/rclone config create gdrive drive scope=drive client_id=클라이언트ID client_secret=비밀번호 --no-output
+./bin/rclone config create gdrive drive scope=drive --no-output
 ```
 
-브라우저가 열리면 1단계의 계정으로 로그인해 허용합니다. 명령을 실행한 창의 마지막 줄에 `Got code`가 나오면 등록된 것입니다. 앱으로 돌아가 **다시 저장**하면 Drive에 접속되는지 확인하고 올리기 시작합니다.
+브라우저가 열리면 Drive를 쓸 계정으로 로그인해 허용합니다. 1단계에서 ID를 만들었으면 그때와 같은 계정이어야 합니다. 명령을 실행한 창의 마지막 줄에 `Got code`가 나오면 등록된 것입니다. 앱으로 돌아가 **다시 저장**하면 Drive에 접속되는지 확인하고 올리기 시작합니다.
 
 > 켜면 **저장 폴더에 이미 있는 영상도** 올리기 시작합니다. 올릴 폴더에 같은 파일이 있으면 다시 올리지 않습니다.
 
@@ -93,6 +95,7 @@ Linux에서 서비스를 root로 실행하면 rclone을 앱과 분리하고 메�
 | Google 로그인이 끝나지 않았습니다 | 3단계의 명령을 다시 실행합니다. 브라우저에 `Success!`가 나와도 창에 `invalid_client`가 보이면 클라이언트 ID나 비밀번호가 틀린 것입니다. 비밀번호를 적어 두지 않았으면 1단계부터 다시 합니다. |
 | Google 로그인이 만료되었습니다 | 3단계와 같은 방법으로 `bin\rclone.exe config reconnect gdrive:`(Linux, macOS는 `./bin/rclone …`)를 실행하고, 질문에는 모두 Enter를 누릅니다. 다시 로그인한 뒤 앱에서 **다시 시작**을 누릅니다. |
 | Google이 클라이언트 ID를 받지 않습니다 | ID나 비밀번호가 Google에서 지워진 것입니다. 6개월 동안 쓰지 않은 ID는 [Google이 지웁니다](https://support.google.com/cloud/answer/15549257). 1단계부터 다시 합니다. |
+| `rateLimitExceeded`, `userRateLimitExceeded` | 잠시 뒤 저절로 다시 시도합니다. 1단계를 건너뛰었는데 자주 나오거나 업로드가 계속 느리면 공용 ID의 속도 제한일 수 있습니다. 1단계를 하고 3단계의 명령을 다시 실행합니다. |
 | Google Drive API가 꺼져 있습니다 | 1단계의 4번에서 ID를 만든 프로젝트를 골라 켭니다. |
 | `client_user_mismatch` (Google 페이지) | 1단계에서 ID를 만든 계정으로 로그인합니다. |
 | rclone을 내려받지 못했습니다 | 인터넷 연결을 확인합니다. `downloads.rclone.org`를 막는 곳이라면 [rclone](https://rclone.org/downloads/) 1.76 이상을 다른 곳에서 받아 압축을 풀고 실행 파일만 `bin` 폴더에 넣습니다. |

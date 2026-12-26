@@ -324,23 +324,23 @@ Bot 토큰과 알림 채널 ID 또는 Webhook URL 중 하나를 입력합니다.
 
 끝난 녹화와 VOD를 Google Drive에 자동으로 올릴 때만 필요합니다. **사용자마다 자기 Google 계정으로 로그인해 자기 Drive에 연결합니다.** 로그인 정보는 Rookery를 실행하는 컴퓨터에만 저장됩니다. 아래 순서는 처음 한 번만 하면 됩니다.
 
-1. **Google 클라이언트 ID 만들기.** 전송을 맡는 프로그램 [rclone](https://rclone.org/)이 Drive에 접속할 때 쓰는 ID이고 무료입니다.
+1. **Google 클라이언트 ID 만들기(선택).** 전송을 맡는 프로그램 [rclone](https://rclone.org/)이 Drive에 접속할 때 쓰는 ID이고 무료입니다. 건너뛰면 rclone 사용자가 함께 쓰는 공용 ID로 연결되는데, [2027년 4월 1일부터 속도가 크게 제한됩니다](https://forum.rclone.org/t/google-drive-and-google-photos-users-action-required/54005/28). 나중에 이 단계를 하고 3번의 명령을 다시 실행하면 본인 ID로 바뀝니다.
    - Drive를 쓸 계정으로 [개인용(Personal) 앱 만들기](https://console.cloud.google.com/auth/overview/personal)를 열어 새 프로젝트를 만들고, 앱 유형은 **데스크톱 앱**(Desktop app)으로 고릅니다.
    - 나온 **클라이언트 ID**와 **클라이언트 비밀번호**(client secret)를 적어 둡니다. 비밀번호는 창을 닫으면 다시 볼 수 없습니다.
    - [Google Drive API 켜기](https://console.cloud.google.com/apis/enableflow;apiid=drive.googleapis.com)를 열어 방금 만든 프로젝트를 고르고 켭니다.
 2. **앱에서 켜기.** **설정 → 업로드**에서 **자동 업로드**를 켜고, Drive 이름에 `gdrive:Rookery`를 적어 저장합니다. `Rookery`는 올릴 폴더이고 바꿔도 됩니다. 앱이 rclone(약 30MB)을 내려받은 뒤 "**rclone에 등록되지 않은 이름입니다**"라고 나오면 정상입니다.
-3. **내 계정으로 로그인하기.** 아래 명령에서 `클라이언트ID`와 `비밀번호`를 1번의 값으로 바꿔 실행합니다. 브라우저가 열리면 1번의 계정으로 로그인해 허용합니다.
+3. **내 계정으로 로그인하기.** 아래 명령을 실행합니다. **1번에서 ID를 만들었으면** 명령 끝에 한 칸 띄우고 `client_id=클라이언트ID client_secret=비밀번호`를 이어 적습니다. 두 값은 1번에서 적어 둔 것으로 바꿉니다. 브라우저가 열리면 Drive를 쓸 계정으로 로그인해 허용합니다.
 
    Windows는 `Rookery.exe`가 있는 폴더의 주소창에 `cmd`를 입력해서 연 창에서 실행합니다.
 
    ```bat
-   bin\rclone.exe config create gdrive drive scope=drive client_id=클라이언트ID client_secret=비밀번호 --no-output
+   bin\rclone.exe config create gdrive drive scope=drive --no-output
    ```
 
    Linux와 macOS는 설치 폴더에서 실행합니다. 서버라면 [Linux 서버에서 로그인하는 방법](docs/drive-upload-guide.md#linux-서버에서-3단계를-할-때)을 먼저 보세요.
 
    ```bash
-   ./bin/rclone config create gdrive drive scope=drive client_id=클라이언트ID client_secret=비밀번호 --no-output
+   ./bin/rclone config create gdrive drive scope=drive --no-output
    ```
 4. **다시 저장하기.** 명령을 실행한 창의 마지막 줄에 `Got code`가 나오면 앱으로 돌아가 한 번 더 저장합니다. Drive에 접속되는지 확인하고 올리기 시작합니다.
 
