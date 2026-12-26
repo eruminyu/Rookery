@@ -324,7 +324,7 @@ Bot 토큰과 알림 채널 ID 또는 Webhook URL 중 하나를 입력합니다.
 
 끝난 녹화와 VOD를 Google Drive에 자동으로 올릴 때만 필요합니다. **사용자마다 자기 Google 계정으로 로그인해 자기 Drive에 연결합니다.** 로그인 정보는 Rookery를 실행하는 컴퓨터에만 저장됩니다. 아래 순서는 처음 한 번만 하면 됩니다.
 
-1. **Google 클라이언트 ID 만들기(선택).** 전송을 맡는 프로그램 [rclone](https://rclone.org/)이 Drive에 접속할 때 쓰는 ID이고 무료입니다. 건너뛰면 rclone 사용자가 함께 쓰는 공용 ID로 연결되는데, [2027년 4월 1일부터 속도가 크게 제한됩니다](https://forum.rclone.org/t/google-drive-and-google-photos-users-action-required/54005/28). 나중에 이 단계를 하고 3번의 명령을 다시 실행하면 본인 ID로 바뀝니다.
+1. **Google 클라이언트 ID 만들기(권장).** 전송을 맡는 프로그램 [rclone](https://rclone.org/)이 Drive에 접속할 때 쓰는 ID이고 무료입니다. 건너뛰면 rclone 사용자가 함께 쓰는 공용 ID로 연결되지만, 로그인할 때 `rate_limit_exceeded` 오류로 막힐 수 있고 [2027년 4월 1일부터는 속도도 크게 제한됩니다](https://forum.rclone.org/t/google-drive-and-google-photos-users-action-required/54005/28). 그때는 이 단계를 하고 3번의 명령을 다시 실행하면 본인 ID로 바뀝니다.
    - Drive를 쓸 계정으로 [개인용(Personal) 앱 만들기](https://console.cloud.google.com/auth/overview/personal)를 열어 새 프로젝트를 만들고, 앱 유형은 **데스크톱 앱**(Desktop app)으로 고릅니다.
    - 나온 **클라이언트 ID**와 **클라이언트 비밀번호**(client secret)를 적어 둡니다. 비밀번호는 창을 닫으면 다시 볼 수 없습니다.
    - [Google Drive API 켜기](https://console.cloud.google.com/apis/enableflow;apiid=drive.googleapis.com)를 열어 방금 만든 프로젝트를 고르고 켭니다.
