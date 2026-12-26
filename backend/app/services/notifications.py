@@ -66,6 +66,8 @@ class NotificationKind(str, Enum):
     VOD_FAILED = "vod_failed"
     COOKIE_EXPIRED = "cookie_expired"
     UPDATE_AVAILABLE = "update_available"
+    UPLOAD_FAILED = "upload_failed"
+    UPLOAD_SUMMARY = "upload_summary"
     SYSTEM = "system"
 
 
@@ -80,6 +82,8 @@ KIND_LABELS: dict[NotificationKind, str] = {
     NotificationKind.VOD_FAILED: "VOD 다운로드 실패",
     NotificationKind.COOKIE_EXPIRED: "쿠키 만료",
     NotificationKind.UPDATE_AVAILABLE: "신규 버전",
+    NotificationKind.UPLOAD_FAILED: "Drive 업로드 실패·정지",
+    NotificationKind.UPLOAD_SUMMARY: "Drive 업로드 하루 요약",
     NotificationKind.SYSTEM: "시스템",
 }
 

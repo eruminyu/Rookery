@@ -148,6 +148,14 @@ class Settings(BaseSettings):
     # ── 채팅 아카이빙 ────────────────────────────────────
     chat_archive_enabled: bool = True   # 녹화 시 채팅 자동 아카이빙 여부
 
+    # ── Google Drive 업로드 ───────────────────────────────
+    upload_enabled: bool = False        # 끝난 녹화와 VOD를 Google Drive에 올릴지 여부
+    upload_remote: str = ""             # rclone에 등록한 Drive의 이름 (예: gdrive:)
+    upload_daily_limit_gb: int = 700    # 24시간 동안 보낼 최대 용량 (GB, 0 = 무제한)
+    upload_max_speed: int = 0           # 최대 업로드 속도 (MB/s, 0 = 무제한)
+    # 실행할 프로그램의 경로라 .env로만 지정하고 설정 API·UI로는 바꾸지 않는다.
+    rclone_path: str = ""
+
     # ── TwitCasting 인증 ──────────────────────────────────
     twitcasting_client_id: Optional[str] = None
     twitcasting_client_secret: Optional[str] = None
@@ -241,6 +249,33 @@ class Settings(BaseSettings):
             "FFMPEG_PATH 환경변수를 설정하거나 "
             "프로그램 옆 bin/ffmpeg.exe를 배치하거나 "
             "시스템 PATH에 ffmpeg를 추가하세요."
+        )
+
+    def resolve_rclone_path(self) -> str:
+        """rclone 실행 파일 경로를 탐색 순서에 따라 결정한다.
+
+        탐색 순서:
+            1. 설정값 (RCLONE_PATH)
+            2. exe/스크립트 옆 bin/ 폴더
+            3. 시스템 PATH
+
+        리눅스에서는 다른 프로그램이 오래된 rclone을 PATH에 설치해 두기도 해서 bin/을 먼저 본다.
+        """
+        configured = Path(self.rclone_path)
+        if configured.is_file():
+            return str(configured)
+
+        for fname in ("rclone.exe", "rclone"):
+            candidate = app_dir() / "bin" / fname
+            if candidate.is_file():
+                return str(candidate)
+
+        system_rclone = shutil.which("rclone")
+        if system_rclone:
+            return system_rclone
+
+        raise FileNotFoundError(
+            "rclone을 찾을 수 없습니다. 프로그램 옆 bin/ 폴더에 rclone을 넣어 주세요."
         )
 
 

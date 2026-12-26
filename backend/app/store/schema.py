@@ -116,6 +116,37 @@ MIGRATIONS: list[tuple[int, str]] = [
         );
         """,
     ),
+    (
+        3,
+        """
+        -- Google Drive에 올릴 파일과 그 결과.
+        -- Drive에서는 사용자가 파일을 옮기고 이름을 바꾸므로 위치가 아니라 drive_id로 찾는다.
+        CREATE TABLE IF NOT EXISTS uploads (
+            id              INTEGER PRIMARY KEY AUTOINCREMENT,
+            path            TEXT NOT NULL UNIQUE,
+            size            INTEGER NOT NULL,
+            mtime_ns        INTEGER NOT NULL,
+            state           TEXT NOT NULL,
+            attempts        INTEGER NOT NULL DEFAULT 0,
+            next_attempt_at REAL NOT NULL DEFAULT 0,
+            drive_id        TEXT,
+            md5             TEXT,
+            verified_at     REAL,
+            deleted_at      REAL,
+            last_error      TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_uploads_state ON uploads(state, mtime_ns);
+
+        -- 24시간 동안 보낸 용량을 세는 기록. 실패한 전송도 Google의 한도를 쓰므로 함께 남긴다.
+        CREATE TABLE IF NOT EXISTS upload_transfers (
+            id              INTEGER PRIMARY KEY AUTOINCREMENT,
+            started_at      REAL NOT NULL,
+            ended_at        REAL,
+            sent_bytes      INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE INDEX IF NOT EXISTS idx_upload_transfers_ended ON upload_transfers(ended_at);
+        """,
+    ),
 ]
 
 #: 코드가 기대하는 최신 스키마 버전.

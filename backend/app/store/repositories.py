@@ -10,7 +10,8 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timedelta
-from typing import Any, Optional
+from enum import Enum
+from typing import Any, Iterable, Optional
 
 from app.core.logger import logger
 from app.store.db import Database, get_database
@@ -428,3 +429,161 @@ class NotificationRepository:
 
     def clear(self) -> None:
         self._db.execute("DELETE FROM pending_notifications")
+
+
+class UploadState(str, Enum):
+    """업로드할 파일의 상태."""
+
+    PENDING = "pending"      # 대기
+    UPLOADING = "uploading"  # 전송 중
+    RETRY = "retry"          # 실패해서 다시 시도하기를 기다림
+    DONE = "done"            # 올리고 확인까지 끝남
+
+
+class UploadRepository:
+    """업로드 대기열과 전송 기록."""
+
+    def __init__(self, db: Optional[Database] = None) -> None:
+        self._db = db or get_database()
+
+    # ── 대기열 ──────────────────────────────────────────
+
+    def add(self, files: Iterable[tuple[str, int, int]], next_attempt_at: float = 0) -> int:
+        """(경로, 크기, 수정 시각) 파일들을 대기열에 넣고, 새로 넣은 개수를 돌려준다.
+
+        이미 아는 파일은 그대로 둔다. 크기나 수정 시각이 달라졌으면 다른 파일이므로 처음부터
+        다시 올린다.
+        """
+        added = 0
+        with self._db.transaction() as conn:
+            for path, size, mtime_ns in files:
+                added += conn.execute(
+                    """
+                    INSERT INTO uploads (path, size, mtime_ns, state, next_attempt_at)
+                    VALUES (?, ?, ?, 'pending', ?)
+                    ON CONFLICT(path) DO UPDATE SET
+                        size = excluded.size, mtime_ns = excluded.mtime_ns, state = 'pending',
+                        next_attempt_at = excluded.next_attempt_at, attempts = 0, last_error = NULL,
+                        drive_id = NULL, md5 = NULL, verified_at = NULL, deleted_at = NULL
+                    WHERE size != excluded.size OR mtime_ns != excluded.mtime_ns
+                    """,
+                    (path, size, mtime_ns, next_attempt_at),
+                ).rowcount
+        return added
+
+    def next_due(self, now: float) -> Optional[dict]:
+        """지금 올릴 파일. 가장 오래된 것부터 고른다."""
+        row = self._db.query_one(
+            "SELECT * FROM uploads WHERE state IN ('pending', 'retry') AND next_attempt_at <= ? "
+            "ORDER BY mtime_ns, id LIMIT 1",
+            (now,),
+        )
+        return dict(row) if row else None
+
+    def next_attempt_at(self) -> Optional[float]:
+        """기다리는 파일 중 가장 먼저 올릴 수 있게 되는 시각."""
+        return self._db.query_one(
+            "SELECT MIN(next_attempt_at) AS at FROM uploads WHERE state IN ('pending', 'retry')"
+        )["at"]
+
+    def get(self, upload_id: int) -> Optional[dict]:
+        row = self._db.query_one("SELECT * FROM uploads WHERE id = ?", (upload_id,))
+        return dict(row) if row else None
+
+    def list_by_state(self, state: UploadState, limit: int) -> list[dict]:
+        """상태가 같은 파일들. 끝난 것은 최근 것부터, 나머지는 올릴 순서대로 준다."""
+        order = "verified_at DESC, id DESC" if state is UploadState.DONE else "mtime_ns, id"
+        rows = self._db.query(
+            f"SELECT * FROM uploads WHERE state = ? ORDER BY {order} LIMIT ?", (state.value, limit)
+        )
+        return [dict(row) for row in rows]
+
+    def totals(self) -> dict[str, dict[str, int]]:
+        """상태별 파일 수와 용량."""
+        totals = {state.value: {"count": 0, "bytes": 0} for state in UploadState}
+        for row in self._db.query(
+            "SELECT state, COUNT(*) AS count, SUM(size) AS bytes FROM uploads GROUP BY state"
+        ):
+            totals[row["state"]] = {"count": row["count"], "bytes": row["bytes"]}
+        return totals
+
+    def count_verified(self, since: float) -> int:
+        """since 이후에 올리고 확인까지 마친 파일 수."""
+        return self._db.query_one(
+            "SELECT COUNT(*) AS count FROM uploads WHERE verified_at > ?", (since,)
+        )["count"]
+
+    def mark_done(self, upload_id: int, drive_id: str, md5: str, now: float) -> bool:
+        """전송 중이던 파일을 완료로 바꾼다.
+
+        그사이 파일이 바뀌어 대기열에 다시 들어왔으면 그대로 두고 False를 돌려준다.
+        """
+        with self._db.transaction() as conn:
+            return conn.execute(
+                "UPDATE uploads SET state = 'done', drive_id = ?, md5 = ?, verified_at = ?, "
+                "attempts = 0, next_attempt_at = 0, last_error = NULL "
+                "WHERE id = ? AND state = 'uploading'",
+                (drive_id, md5, now, upload_id),
+            ).rowcount == 1
+
+    def mark_uploading(self, upload_id: int) -> None:
+        self._db.execute("UPDATE uploads SET state = 'uploading' WHERE id = ?", (upload_id,))
+
+    def mark_failed(self, upload_id: int, error: str, next_attempt_at: float) -> None:
+        self._db.execute(
+            "UPDATE uploads SET state = 'retry', attempts = attempts + 1, last_error = ?, "
+            "next_attempt_at = ? WHERE id = ? AND state = 'uploading'",
+            (error, next_attempt_at, upload_id),
+        )
+
+    def put_back(self, upload_id: int, next_attempt_at: float = 0) -> None:
+        """실패로 세지 않고 대기열에 되돌린다."""
+        self._db.execute(
+            "UPDATE uploads SET state = 'pending', next_attempt_at = ? "
+            "WHERE id = ? AND state = 'uploading'",
+            (next_attempt_at, upload_id),
+        )
+
+    def retry(self, upload_id: int) -> bool:
+        """실패한 파일을 바로 다시 시도하게 한다. 실패한 파일이 아니면 False."""
+        with self._db.transaction() as conn:
+            return conn.execute(
+                "UPDATE uploads SET state = 'pending', attempts = 0, next_attempt_at = 0 "
+                "WHERE id = ? AND state = 'retry'",
+                (upload_id,),
+            ).rowcount == 1
+
+    def delete(self, upload_id: int) -> None:
+        self._db.execute("DELETE FROM uploads WHERE id = ?", (upload_id,))
+
+    # ── 전송 기록 ───────────────────────────────────────
+
+    def recover(self, now: float) -> int:
+        """앱이 갑자기 꺼져 끝맺지 못한 전송을 정리하고, 대기열에 되돌린 개수를 돌려준다."""
+        with self._db.transaction() as conn:
+            conn.execute("UPDATE upload_transfers SET ended_at = ? WHERE ended_at IS NULL", (now,))
+            return conn.execute(
+                "UPDATE uploads SET state = 'pending' WHERE state = 'uploading'"
+            ).rowcount
+
+    def begin_transfer(self, now: float) -> int:
+        with self._db.transaction() as conn:
+            return conn.execute(
+                "INSERT INTO upload_transfers (started_at) VALUES (?)", (now,)
+            ).lastrowid
+
+    def update_transfer(
+        self, transfer_id: int, sent_bytes: int, ended_at: Optional[float] = None
+    ) -> None:
+        self._db.execute(
+            "UPDATE upload_transfers SET sent_bytes = ?, ended_at = ? WHERE id = ?",
+            (sent_bytes, ended_at, transfer_id),
+        )
+
+    def transfers_since(self, since: float) -> list[tuple[float, int]]:
+        """since 이후에 끝난 전송의 (끝난 시각, 보낸 바이트)를 오래된 순서로 돌려준다."""
+        rows = self._db.query(
+            "SELECT ended_at, sent_bytes FROM upload_transfers WHERE ended_at > ? ORDER BY ended_at",
+            (since,),
+        )
+        return [(row["ended_at"], row["sent_bytes"]) for row in rows]

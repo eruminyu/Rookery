@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Callable, Optional
 
 from app.core.config import get_settings
 from app.core.errors import describe_error
@@ -70,7 +70,12 @@ class Conductor:
         notifier: Optional[NotificationService] = None,
         channel_repo: Optional[ChannelRepository] = None,
         history_repo: Optional[LiveHistoryRepository] = None,
+        on_file_ready: Optional[Callable[[str], None]] = None,
     ) -> None:
+        """
+        Args:
+            on_file_ready: 다 쓴 녹화 파일의 경로를 받는 함수. 예외를 던지면 안 된다.
+        """
         settings = get_settings()
         self._auth = auth or AuthManager()
         self._chzzk_engine = ChzzkLiveEngine(auth=self._auth)
@@ -82,6 +87,7 @@ class Conductor:
         self._channel_repo = channel_repo or ChannelRepository()
         self._history_repo = history_repo or LiveHistoryRepository()
         self._notifier = notifier
+        self._on_file_ready = on_file_ready
         self._events = EventBus()
         self._spaces = SpacesRecorder(lambda: self._get_engine(Platform.X_SPACES))
         # 즉시 스캔 이벤트: composite_key → asyncio.Event
@@ -1136,6 +1142,9 @@ class Conductor:
             return  # 받은 데이터가 없으면 남은 파일도 없다.
 
         self._save_live_history(composite_key, task, status, name)
+        # 도중에 끊긴 파일도 그 지점까지는 온전한 녹화본이다.
+        if self._on_file_ready is not None and status.get("output_path"):
+            self._on_file_ready(status["output_path"])
 
         duration = status.get("duration_seconds") or 0
         fields = {
@@ -1342,6 +1351,19 @@ class Conductor:
         await self._stop_many(targets)
 
         return {"stopped_count": stopped_count, "message": f"{stopped_count}개의 채널 녹화를 중지했습니다."}
+
+    def active_files(self) -> list[str]:
+        """지금 쓰고 있는 영상과 채팅 파일들."""
+        files: list[str] = []
+        for task in self._channels.values():
+            pipe = task.pipeline
+            if pipe is not None and pipe.output_path and pipe.state in (
+                RecordingState.RECORDING, RecordingState.STOPPING
+            ):
+                files.append(pipe.output_path)
+            if task.chat_archiver is not None:
+                files.append(str(task.chat_archiver.output_path))
+        return files
 
     def get_all_status(self) -> list[dict]:
         """모든 채널의 상태를 반환한다."""

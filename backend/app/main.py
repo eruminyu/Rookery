@@ -27,6 +27,7 @@ from app.engine.conductor import Conductor
 from app.services.recorder import RecorderService
 from app.services.discord_bot import DiscordBotService
 from app.services.notifications import DiscordWebhookTransport, NotificationService
+from app.services.uploads import UploadService
 from app.engine.updater import UpdaterService
 from app.store import close_database, get_database, migrate_json_files
 from app.version import __version__
@@ -48,6 +49,7 @@ from app.api.system import router as system_router
 _recorder_service: RecorderService | None = None
 _updater_service: UpdaterService | None = None
 _notification_service: NotificationService | None = None
+_upload_service: UploadService | None = None
 
 
 def get_notification_service() -> NotificationService:
@@ -70,15 +72,19 @@ def get_recorder_service() -> RecorderService:
     return _recorder_service
 
 
-def begin_shutdown() -> asyncio.Task[None] | None:
-    """종료 정리를 시작한다. 정리할 것이 없으면 None을 돌려준다."""
-    return _recorder_service.begin_shutdown() if _recorder_service is not None else None
+def begin_shutdown() -> asyncio.Future | None:
+    """종료 정리를 시작한다. 정리할 것이 없으면 None을 돌려준다.
+
+    업로드는 녹화를 마무리하는 동안 함께 멈춘다. 차례로 하면 녹화에 쓸 시간이 줄어든다.
+    """
+    services = [service for service in (_recorder_service, _upload_service) if service is not None]
+    return asyncio.gather(*(s.begin_shutdown() for s in services)) if services else None
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     """애플리케이션 시작/종료 라이프사이클 관리."""
-    global _recorder_service, _updater_service, _notification_service
+    global _recorder_service, _updater_service, _notification_service, _upload_service
 
     settings = get_settings()
     logger.info(f"🚀 {settings.app_name} 시작 중...")
@@ -109,9 +115,15 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     # 서비스 초기화
     auth = AuthManager()
-    conductor = Conductor(auth=auth, notifier=_notification_service)
+    _upload_service = UploadService(notifier=_notification_service)
+    conductor = Conductor(
+        auth=auth, notifier=_notification_service, on_file_ready=_upload_service.enqueue
+    )
     _recorder_service = RecorderService(
-        conductor=conductor, auth=auth, notifier=_notification_service
+        conductor=conductor,
+        auth=auth,
+        notifier=_notification_service,
+        on_file_ready=_upload_service.enqueue,
     )
 
     if auth.is_authenticated:
@@ -142,6 +154,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     # Conductor 시작 (감시 루프 실행)
     await conductor.start()
+    _upload_service.start(active_files=_recorder_service.active_files)
 
     yield
 
@@ -150,7 +163,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     if _updater_service:
         await _updater_service.stop()
     # 녹화를 먼저 멈춰야 종료 중 발생한 '녹화 완료' 알림이 큐에 들어간다.
-    await _recorder_service.shutdown()
+    await begin_shutdown()
     # 알림 서비스를 봇보다 먼저 정리해 마지막 알림 전송을 시도한다.
     if _notification_service:
         await _notification_service.stop()
@@ -161,6 +174,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     close_database()
     _recorder_service = None
     _notification_service = None
+    _upload_service = None
     logger.info("👋 Goodbye!")
 
 

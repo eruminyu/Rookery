@@ -15,6 +15,7 @@ from app.store.repositories import (
     LiveHistoryRepository,
     NotificationRepository,
     TagRepository,
+    UploadRepository,
     VodRepository,
 )
 
@@ -29,5 +30,6 @@ __all__ = [
     "LiveHistoryRepository",
     "NotificationRepository",
     "TagRepository",
+    "UploadRepository",
     "VodRepository",
 ]

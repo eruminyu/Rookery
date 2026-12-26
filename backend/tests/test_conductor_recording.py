@@ -15,6 +15,7 @@ from app.engine.base import Platform
 from app.engine.conductor import Conductor
 from app.engine.pipeline import RecordingState
 from app.services.notifications import NotificationKind
+from app.services.uploads import UploadService
 
 KEY = "chzzk:ch1"
 
@@ -30,6 +31,7 @@ class FakePipeline:
     stop_seconds = 0.0
     #: 시작하자마자 받은 용량.
     initial_bytes = 1000
+    output_path = "live.ts"
 
     def __init__(self, channel_id: str) -> None:
         self.state = RecordingState.IDLE
@@ -72,7 +74,7 @@ class FakePipeline:
         return {
             "state": self.state.value,
             "is_recording": self.state == RecordingState.RECORDING,
-            "output_path": "live.ts",
+            "output_path": self.output_path,
             "start_time": "2026-12-25T10:00:00",
             "duration_seconds": 90.0,
             "file_size_bytes": self.size,
@@ -257,6 +259,33 @@ class TestResultIsRecorded:
         await asyncio.sleep(0.02)
         assert conductor.get_live_history() == []
         assert not notices(conductor, NotificationKind.RECORDING_COMPLETED)
+
+    async def test_finished_file_is_handed_over(self, conductor):
+        """끊긴 녹화도 그 지점까지는 볼 수 있으므로 함께 넘긴다. 받은 것이 없으면 넘길 파일도 없다."""
+        ready: list[str] = []
+        conductor._on_file_ready = ready.append
+        for size, failure, expected in ((0, None, 0), (1000, None, 1), (1000, "끊김", 2)):
+            pipeline = await self._record(conductor)
+            pipeline.size = size
+            assert conductor.active_files() == ["live.ts"]
+            pipeline.end(failure=failure)
+            await asyncio.sleep(0.02)
+            assert ready == ["live.ts"] * expected
+            assert conductor.active_files() == []
+
+    async def test_upload_trouble_does_not_reach_the_recording(self, conductor, tmp_path, monkeypatch):
+        get_settings().upload_enabled = True
+        monkeypatch.setattr(FakePipeline, "output_path", str(tmp_path / "live.ts"))
+        (tmp_path / "live.ts").write_bytes(b"video")
+        service = UploadService()
+        service._repo = Mock(add=Mock(side_effect=RuntimeError("저장소 고장")))
+        conductor._on_file_ready = service.enqueue
+
+        (await self._record(conductor)).end()
+        await until(conductor.get_live_history)
+
+        assert service._repo.add.called
+        assert len(notices(conductor, NotificationKind.RECORDING_COMPLETED)) == 1
 
     async def test_app_shutdown_records_every_channel_together(self, conductor, monkeypatch):
         monkeypatch.setattr(FakePipeline, "stop_seconds", 0.2)

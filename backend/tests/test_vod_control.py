@@ -413,9 +413,11 @@ class TestShutdown:
         first = await _start(engine)
         await _wait_until(lambda: first.downloaded_bytes > 0)
         waiting = await _start(engine, URL + "2")
+        assert [Path(path).name for path in engine.active_files()] == ["[채널] 영상 [Test-1].mp4"]
         engine.cancel_download(first.task_id)
 
         await engine.shutdown()
+        assert engine.active_files() == []
 
         assert first.state == State.CANCELLED
         assert waiting.state == State.ERROR
@@ -495,11 +497,13 @@ class TestHistory:
             {"url": "https://cdn.example.com/a.m3u8"},
             download=lambda ydl: {"requested_downloads": [{"filepath": actual}]},
         )
-        engine = VodEngine()
+        ready: list[str] = []
+        engine = VodEngine(on_file_ready=ready.append)
         task = await _start(engine)
         await asyncio.wait_for(task.download_task, timeout=5)
 
         assert task.output_path == actual
+        assert ready == [actual]
 
 
 @pytest.mark.asyncio

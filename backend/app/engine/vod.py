@@ -365,10 +365,16 @@ class VodEngine:
         auth: Optional[AuthManager] = None,
         notifier: Optional[NotificationService] = None,
         repo: Optional[VodRepository] = None,
+        on_file_ready: Optional[Callable[[str], None]] = None,
     ) -> None:
+        """
+        Args:
+            on_file_ready: 다 받은 파일의 경로를 받는 함수. 예외를 던지면 안 된다.
+        """
         self._auth = auth or AuthManager()
         self._tasks: dict[str, VodDownloadTask] = {}
         self._notifier = notifier
+        self._on_file_ready = on_file_ready
         self._repo = repo or VodRepository()
         self._semaphore = DownloadSlots(lambda: max(1, get_settings().vod_max_concurrent))
 
@@ -770,6 +776,8 @@ class VodEngine:
         task.error_message = None
         logger.info(f"[{task.task_id}] 다운로드 완료: {filepath}")
         self._save_history()
+        if self._on_file_ready is not None:
+            self._on_file_ready(filepath)
 
         try:
             file_size = Path(filepath).stat().st_size / (1024 * 1024)
@@ -794,6 +802,14 @@ class VodEngine:
                 "저장 경로": filepath,
             },
         )
+
+    def active_files(self) -> list[str]:
+        """지금 받고 있는 파일들. 영상과 음성을 따로 받는 동안의 임시 파일도 같은 이름으로 시작한다."""
+        return [
+            task.expected_part_file.removesuffix(".part")
+            for task in self._tasks.values()
+            if task.expected_part_file and task.state not in _FINISHED_STATES
+        ]
 
     def _request_stop(self, task: VodDownloadTask) -> None:
         """작업에 멈추라고 알린다. 받는 중이면 실제로 멈췄을 때 상태가 정해진다."""

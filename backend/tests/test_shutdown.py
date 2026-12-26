@@ -23,6 +23,7 @@ from app.api.events import router as events_router
 from app.core.config import get_settings
 from app.engine.events import EventBus
 from app.services.recorder import RecorderService
+from app.services.uploads import UploadService
 
 
 class _Conductor:
@@ -104,6 +105,31 @@ class TestRecorderService:
             getattr(service, broken).error = RuntimeError("고장")
             await service.shutdown()
             assert service._conductor.closed + service._vod_engine.closed == 1
+
+
+@pytest.mark.asyncio
+async def test_uploads_do_not_use_up_the_time_for_recordings(monkeypatch):
+    """systemd가 기다려 주는 시간은 정해져 있다. 업로드를 먼저 멈추고 기다리면 녹화가 잘린다."""
+
+    async def slow_to_stop():
+        try:
+            await asyncio.sleep(60)
+        finally:
+            await asyncio.sleep(0.3)
+
+    recorder, uploads = _service(), UploadService()
+    recorder._conductor.delay = 0.3
+    uploads._worker = asyncio.create_task(slow_to_stop())
+    await asyncio.sleep(0)
+    monkeypatch.setattr(main_module, "_recorder_service", recorder)
+    monkeypatch.setattr(main_module, "_upload_service", uploads)
+
+    started = time.monotonic()
+    await main_module.begin_shutdown()
+
+    assert time.monotonic() - started < 0.5
+    assert recorder._conductor.closed == 1
+    assert uploads._worker.done()
 
 
 @pytest.fixture
