@@ -197,6 +197,8 @@ class TestUpload:
         call = program.calls[-1]
         assert call[:3] == ["copyto", "a.ts", "gdrive:chzzk/채널/a.ts"]
         assert "--immutable" in call  # 없으면 Drive에 있는 다른 파일을 덮어쓴다.
+        # 없으면 Windows에서 전각 콜론이 든 이름을 읽지 못해 녹화 파일을 하나도 올리지 못한다.
+        assert call[call.index("--local-encoding") + 1] == "Slash,Ctl,Del,Dot"
         assert not {"--max-transfer", "--bwlimit"} & set(call)
 
     async def test_limits(self, program):

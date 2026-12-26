@@ -40,6 +40,11 @@ _KILLED_CODES = {-9, 137}
 #: `lsjson`에서 찾는 파일이나 폴더가 없다는 종료 코드.
 _NOT_FOUND = 3
 
+#: 원본 파일의 이름을 적힌 그대로 읽게 하는 `--local-encoding` 값. rclone의 표준 규칙과 같아 아무것도
+#: 바꾸지 않는다. 기본값이면 Windows에서 전각 문자를 다른 글자로 읽는데, 녹화 파일의 이름에는 늘 전각
+#: 콜론이 있다. None과 Raw는 전각 슬래시를 폴더 구분으로 읽는다.
+_NAMES_AS_IS = "Slash,Ctl,Del,Dot"
+
 
 class FailureKind(str, Enum):
     """실패의 종류. 다음에 할 일이 달라지는 기준으로 나눈다."""
@@ -332,6 +337,7 @@ class Rclone:
         chunk, buffer = ("256M", "64M") if scope else ("32M", "16M")
         cmd = [
             *scope, *self._command, "copyto", str(source), self._at(path),
+            "--local-encoding", _NAMES_AS_IS,
             "--drive-chunk-size", chunk, "--buffer-size", buffer,
             "--drive-stop-on-upload-limit", "--immutable", "--retries", "1",
             "--use-json-log", "--stats", "5s", "--stats-log-level", "NOTICE",
