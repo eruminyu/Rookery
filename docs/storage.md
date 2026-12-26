@@ -27,6 +27,8 @@ WAL이 본 파일로 합쳐지므로, **백업은 앱을 종료한 뒤 `.db` 파
 | `vod_tasks` | VOD 다운로드 작업 이력 | `vod_history.json` |
 | `tags` | 사용자 정의 태그 목록 | `user_preferences.json` |
 | `pending_notifications` | 아직 전송하지 못한 Discord 알림 | `pending_notifications.json` |
+| `uploads` | Google Drive에 올릴 파일과 결과 (Drive 파일 ID, MD5) | — |
+| `upload_transfers` | 24시간 동안 보낸 용량을 세는 전송 기록 | — |
 | `meta` | 마이그레이션 수행 여부 등 내부 상태 | — |
 
 ## 기존 데이터 이관
@@ -60,7 +62,7 @@ WAL이 본 파일로 합쳐지므로, **백업은 앱을 종료한 뒤 `.db` 파
 app/store/
 ├── db.py            # 커넥션 관리, 트랜잭션, 전역 인스턴스
 ├── schema.py        # DDL 및 스키마 버전 마이그레이션
-├── repositories.py  # 도메인별 SQL (Channel / LiveHistory / Vod / Tag / Notification)
+├── repositories.py  # 도메인별 SQL (Channel / LiveHistory / Vod / Tag / Notification / Upload)
 └── migrate_json.py  # 레거시 JSON 일회성 이관
 ```
 
