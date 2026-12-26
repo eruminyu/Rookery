@@ -8,11 +8,13 @@ import {
     ArrowDown,
     Play,
     Pause,
+    ListChecks,
 } from "lucide-react";
 import { clsx } from "clsx";
 import { api, SystemLogFile } from "../api/client";
 import { useToast } from "../components/ui/Toast";
-import { Input, PageHeader } from "../components/ui/primitives";
+import { Button, Input, PageHeader, SelectableRow, SelectionBar } from "../components/ui/primitives";
+import { useBulkDelete } from "../hooks/useBulkDelete";
 import { formatBytes, formatDate as _formatDate } from "../utils/format";
 
 function formatDate(iso: string): string {
@@ -61,9 +63,12 @@ export default function SystemLogs() {
 
 // ── 로그 파일 목록 컴포넌트 ─────────────────────────────────
 
+/** 지금 쓰고 있는 로그. 지울 수 없다. */
+const LIVE_LOG = "service.log";
+
 interface LogFileListViewProps {
     selectedFile: SystemLogFile | null;
-    onSelect: (file: SystemLogFile) => void;
+    onSelect: (file: SystemLogFile | null) => void;
     toast: ReturnType<typeof useToast>;
 }
 
@@ -86,6 +91,22 @@ function LogFileListView({ selectedFile, onSelect, toast }: LogFileListViewProps
             if (!silent) setLoading(false);
         }
     }, [selectedFile, onSelect, toast]);
+
+    const selection = useBulkDelete<string>({
+        noun: "시스템 로그",
+        warning: (names) => {
+            const bytes = files.reduce((sum, file) => names.includes(file.filename) ? sum + file.size_bytes : sum, 0);
+            return `선택한 시스템 로그 ${names.length}개(${formatBytes(bytes)})를 지웁니다.\n되돌릴 수 없습니다.`;
+        },
+        request: api.deleteSystemLogs,
+        onDeleted: (names) => {
+            if (selectedFile && names.includes(selectedFile.filename)) {
+                onSelect(files.find((file) => !names.includes(file.filename)) ?? null);
+            }
+            loadFiles(true);
+        },
+    });
+    const pastLogs = files.map((file) => file.filename).filter((name) => name !== LIVE_LOG);
 
     useEffect(() => {
         loadFiles();
@@ -111,39 +132,47 @@ function LogFileListView({ selectedFile, onSelect, toast }: LogFileListViewProps
 
     return (
         <div className="flex-1 flex flex-col min-h-0">
-            <div className="p-3 border-b border-line bg-surface-2 flex items-center justify-between shrink-0">
-                <span className="text-xs font-semibold text-ink-muted">로그 파일 목록</span>
-                <button 
-                    onClick={() => loadFiles(false)} 
-                    className="p-1.5 hover:bg-surface-3 rounded transition-colors text-ink-faint hover:text-ink"
-                    title="목록 새로고침"
-                >
-                    <RefreshCw className="w-3.5 h-3.5" />
-                </button>
+            <div className="min-h-[54px] pl-4 pr-3 py-2 border-b border-line bg-surface-2 flex items-center justify-between shrink-0">
+                {selection.selecting ? (
+                    <SelectionBar selection={selection} keys={pastLogs} />
+                ) : (
+                    <>
+                        <span className="text-xs font-semibold text-ink-muted">로그 파일 목록</span>
+                        <div className="flex items-center gap-1">
+                            {pastLogs.length > 0 && (
+                                <Button variant="ghost" icon={ListChecks} onClick={selection.start} className="px-3! py-1.5! text-xs!">선택</Button>
+                            )}
+                            <button
+                                onClick={() => loadFiles(false)}
+                                className="p-1.5 hover:bg-surface-3 rounded transition-colors text-ink-faint hover:text-ink"
+                                title="목록 새로고침"
+                            >
+                                <RefreshCw className="w-3.5 h-3.5" />
+                            </button>
+                        </div>
+                    </>
+                )}
             </div>
             
             <div className="flex-1 overflow-y-auto divide-y divide-line/50 scrollbar-thin">
                 {files.map((file) => {
                     const isSelected = selectedFile?.filename === file.filename;
-                    const isLive = file.filename === "service.log";
+                    const isLive = file.filename === LIVE_LOG;
                     
                     return (
-                        <button
+                        <SelectableRow
                             key={file.filename}
-                            type="button"
-                            onClick={() => onSelect(file)}
-                            aria-current={isSelected}
-                            className={clsx(
-                                "w-full text-left flex items-center gap-3 px-4 py-3.5 cursor-pointer transition-colors group",
-                                "focus-visible:-outline-offset-2!", // 목록 밖으로 나간 포커스 링은 잘려 보이지 않는다
-                                isSelected ? "btn-ghost-primary" : "hover:bg-surface-3/70"
-                            )}
-                        >
-                            <FileText className={clsx(
-                                "w-4 h-4 shrink-0", 
+                            selection={selection}
+                            value={file.filename}
+                            locked={isLive}
+                            onOpen={() => onSelect(file)}
+                            current={isSelected}
+                            className="px-4 py-3.5"
+                            leading={<FileText className={clsx(
+                                "w-4 h-4 shrink-0",
                                 isSelected ? "text-[var(--primary)]" : "text-ink-faint group-hover:text-ink-muted"
-                            )} />
-
+                            )} />}
+                        >
                             <div className="flex-1 min-w-0">
                                 <div className="flex items-center gap-2 mb-0.5">
                                     <p className={clsx(
@@ -166,7 +195,7 @@ function LogFileListView({ selectedFile, onSelect, toast }: LogFileListViewProps
                             <span className="text-[10px] font-mono text-ink-faint shrink-0">
                                 {formatBytes(file.size_bytes)}
                             </span>
-                        </button>
+                        </SelectableRow>
                     );
                 })}
             </div>

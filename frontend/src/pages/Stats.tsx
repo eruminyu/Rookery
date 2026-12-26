@@ -7,15 +7,20 @@ import {
     Download,
     HardDrive,
     History,
+    ListChecks,
     Loader2,
     Radio,
     RefreshCw,
+    Trash2,
     Video,
 } from "lucide-react";
-import { api, type ChannelLiveStat, type LiveSession, type StatsResponse } from "../api/client";
+import { api, type ChannelLiveStat, type StatsResponse } from "../api/client";
 import { PlatformBadge } from "../components/dashboard/ChannelCard";
-import { Button, Card, EmptyState, MetricCard, PageHeader } from "../components/ui/primitives";
+import { useConfirm } from "../components/ui/ConfirmModal";
+import { Button, Card, EmptyState, MetricCard, PageHeader, SelectableRow, SelectionBar } from "../components/ui/primitives";
 import { useToast } from "../components/ui/Toast";
+import { useBulkDelete } from "../hooks/useBulkDelete";
+import { getErrorMessage } from "../utils/error";
 import { formatDuration as formatDurationBase, formatBytes, formatDate } from "../utils/format";
 
 const formatDuration = (seconds: number) => formatDurationBase(seconds, "korean");
@@ -48,10 +53,99 @@ function StorageCard({ used, total, free, dir }: { used: number; total: number; 
     );
 }
 
+/** 통계 응답에 들어 있는 최근 녹화의 개수. */
+const FIRST_SESSIONS = 10;
+const MORE_SESSIONS = 50;
+
+/** 최근 녹화 목록. 기록을 골라 지울 수 있다. */
+function RecentSessions({ stats, onChanged }: { stats: StatsResponse; onChanged: () => void }) {
+    const [limit, setLimit] = useState(FIRST_SESSIONS);
+    const [sessions, setSessions] = useState(stats.recent_sessions);
+    const toast = useToast();
+    const total = stats.live.total_sessions;
+    const selection = useBulkDelete<number>({
+        noun: "녹화 기록",
+        warning: (ids) => `선택한 녹화 기록 ${ids.length}개를 지웁니다. 총 녹화 시간과 용량에서도 빠집니다.\n녹화 파일은 그대로 남습니다. 지운 기록은 되돌릴 수 없습니다.`,
+        request: api.deleteSessions,
+        onDeleted: onChanged,
+    });
+
+    useEffect(() => {
+        if (limit === FIRST_SESSIONS) {
+            setSessions(stats.recent_sessions);
+            return;
+        }
+        let outdated = false;
+        api.getSessions(limit)
+            .then((page) => {
+                if (!outdated) setSessions(page.sessions);
+            })
+            .catch(() => toast.error("녹화 기록을 불러오는 데 실패했습니다."));
+        return () => {
+            outdated = true;
+        };
+    }, [limit, stats, toast]);
+
+    return (
+        <Card padded={false} className="overflow-hidden">
+            <div className="flex items-center justify-between gap-2 min-h-[65px] px-5 py-3 border-b border-line">
+                {selection.selecting ? (
+                    <SelectionBar selection={selection} keys={sessions.map((session) => session.id)} />
+                ) : (
+                    <>
+                        <div className="flex items-center gap-2">
+                            <span className="w-8 h-8 rounded-[var(--radius-control)] bg-surface-4 text-ink-muted grid place-items-center"><Calendar className="w-4 h-4" /></span>
+                            <div>
+                                <h2 className="text-sm font-semibold text-ink">최근 녹화</h2>
+                                <p className="text-[11px] text-ink-faint">전체 {total}개 중 최근 {sessions.length}개</p>
+                            </div>
+                        </div>
+                        {sessions.length > 0 && (
+                            <Button variant="ghost" icon={ListChecks} onClick={selection.start} className="px-3! py-1.5! text-xs!">선택</Button>
+                        )}
+                    </>
+                )}
+            </div>
+
+            {sessions.length === 0 ? (
+                <EmptyState icon={History} title="녹화 이력이 없습니다" description="완료된 세션이 여기에 쌓입니다." />
+            ) : (
+                <div className="divide-y divide-line/70">
+                    {sessions.map((session) => (
+                        <SelectableRow
+                            key={session.id}
+                            selection={selection}
+                            value={session.id}
+                            className="px-5 py-3.5"
+                            leading={<span className="w-2 h-2 mx-1 rounded-full bg-ok shrink-0 shadow-[0_0_10px_var(--color-ok)]" />}
+                        >
+                            <div className="flex-1 min-w-0">
+                                <p className="text-sm font-medium text-ink truncate">{session.channel_name}</p>
+                                <p className="text-[11px] text-ink-faint mt-0.5">{formatDate(session.ended_at)}</p>
+                            </div>
+                            <div className="text-right shrink-0">
+                                <p className="text-xs font-mono text-ink-muted">{formatDuration(session.duration_seconds)}</p>
+                                <p className="text-[11px] font-mono text-ink-faint mt-0.5">{formatBytes(session.file_size_bytes)}</p>
+                            </div>
+                        </SelectableRow>
+                    ))}
+                </div>
+            )}
+
+            {sessions.length < total && (
+                <div className="p-3 border-t border-line/70">
+                    <Button variant="ghost" onClick={() => setLimit(sessions.length + MORE_SESSIONS)} className="w-full text-xs!">더 보기</Button>
+                </div>
+            )}
+        </Card>
+    );
+}
+
 export default function Stats() {
     const [data, setData] = useState<StatsResponse | null>(null);
     const [loading, setLoading] = useState(true);
     const toast = useToast();
+    const confirm = useConfirm();
 
     const loadStats = async () => {
         setLoading(true);
@@ -67,6 +161,23 @@ export default function Stats() {
     useEffect(() => {
         loadStats();
     }, []);
+
+    const deleteChannel = async (channel: ChannelLiveStat) => {
+        const ok = await confirm({
+            title: "채널 기록 삭제",
+            message: `${channel.channel_name}의 녹화 기록 ${channel.session_count}개와 라이브 감지 기록을 지웁니다. 총 녹화 시간과 용량에서도 빠집니다.\n녹화 파일은 그대로 남습니다. 지운 기록은 되돌릴 수 없습니다.`,
+            confirmText: "삭제",
+            variant: "danger",
+        });
+        if (!ok) return;
+        try {
+            await api.deleteChannelRecords(channel.composite_key ?? channel.channel_id);
+            toast.success(`${channel.channel_name}의 기록을 지웠습니다.`);
+            loadStats();
+        } catch (error) {
+            toast.error(getErrorMessage(error, "채널 기록 삭제에 실패했습니다."));
+        }
+    };
 
     return (
         <div className="space-y-6">
@@ -85,7 +196,7 @@ export default function Stats() {
             )}
 
             {data && (() => {
-                const { live, vod, storage, recent_sessions: recentSessions } = data;
+                const { live, vod, storage } = data;
                 return (
                     <>
                         <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
@@ -112,20 +223,21 @@ export default function Stats() {
                                     <EmptyState icon={Database} title="아직 집계할 녹화가 없습니다" description="첫 녹화가 완료되면 채널별 통계가 이곳에 표시됩니다." />
                                 ) : (
                                     <div className="overflow-x-auto">
-                                        <table className="w-full min-w-[680px] text-sm">
+                                        <table className="w-full min-w-[600px] text-sm whitespace-nowrap">
                                             <thead>
                                                 <tr className="bg-surface-3/60 border-b border-line">
                                                     <th className="text-left px-5 py-3 text-[11px] font-semibold text-ink-faint uppercase tracking-wider">채널</th>
                                                     <th className="text-right px-4 py-3 text-[11px] font-semibold text-ink-faint">녹화</th>
                                                     <th className="text-right px-4 py-3 text-[11px] font-semibold text-ink-faint">라이브 감지</th>
                                                     <th className="text-right px-4 py-3 text-[11px] font-semibold text-ink-faint">총 시간</th>
-                                                    <th className="text-right px-5 py-3 text-[11px] font-semibold text-ink-faint">용량</th>
+                                                    <th className="text-right px-4 py-3 text-[11px] font-semibold text-ink-faint">용량</th>
+                                                    <th className="w-14"><span className="sr-only">삭제</span></th>
                                                 </tr>
                                             </thead>
                                             <tbody className="divide-y divide-line/70">
                                                 {live.by_channel.map((channel: ChannelLiveStat) => (
                                                     <tr key={channel.composite_key ?? channel.channel_id} className="hover:bg-surface-3/50 transition-colors">
-                                                        <td className="px-5 py-3.5">
+                                                        <td className="px-5 py-3.5 whitespace-normal">
                                                             <p className="flex flex-wrap items-center gap-2 font-medium text-ink">
                                                                 {channel.channel_name}
                                                                 {/* 여러 플랫폼에서 같은 ID를 쓰면 이름만으로 구분되지 않는다. 대시보드처럼 치지직은 생략한다. */}
@@ -136,7 +248,18 @@ export default function Stats() {
                                                         <td className="px-4 py-3.5 text-right text-ink-muted font-mono">{channel.session_count}회</td>
                                                         <td className="px-4 py-3.5 text-right text-info font-mono font-medium">{channel.live_detected_count}일</td>
                                                         <td className="px-4 py-3.5 text-right text-ink-muted font-mono">{formatDuration(channel.total_duration_seconds)}</td>
-                                                        <td className="px-5 py-3.5 text-right text-ink-muted font-mono">{formatBytes(channel.total_size_bytes)}</td>
+                                                        <td className="px-4 py-3.5 text-right text-ink-muted font-mono">{formatBytes(channel.total_size_bytes)}</td>
+                                                        <td className="pr-3 text-right">
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => deleteChannel(channel)}
+                                                                className="icon-button inline-grid hover:text-danger!"
+                                                                aria-label={`${channel.channel_name} 기록 삭제`}
+                                                                title="기록 삭제"
+                                                            >
+                                                                <Trash2 className="w-4 h-4" />
+                                                            </button>
+                                                        </td>
                                                     </tr>
                                                 ))}
                                             </tbody>
@@ -145,37 +268,7 @@ export default function Stats() {
                                 )}
                             </Card>
 
-                            <Card padded={false} className="overflow-hidden">
-                                <div className="flex items-center justify-between gap-2 px-5 py-4 border-b border-line">
-                                    <div className="flex items-center gap-2">
-                                        <span className="w-8 h-8 rounded-[var(--radius-control)] bg-surface-4 text-ink-muted grid place-items-center"><Calendar className="w-4 h-4" /></span>
-                                        <div>
-                                            <h2 className="text-sm font-semibold text-ink">최근 녹화</h2>
-                                            <p className="text-[11px] text-ink-faint">최근 완료된 10개 세션</p>
-                                        </div>
-                                    </div>
-                                </div>
-
-                                {recentSessions.length === 0 ? (
-                                    <EmptyState icon={History} title="녹화 이력이 없습니다" description="완료된 세션이 여기에 쌓입니다." />
-                                ) : (
-                                    <div className="divide-y divide-line/70">
-                                        {recentSessions.map((session: LiveSession, index: number) => (
-                                            <div key={`${session.channel_name}-${session.ended_at}-${index}`} className="flex items-center gap-4 px-5 py-3.5 hover:bg-surface-3/50 transition-colors">
-                                                <span className="w-2 h-2 rounded-full bg-ok shrink-0 shadow-[0_0_10px_var(--color-ok)]" />
-                                                <div className="flex-1 min-w-0">
-                                                    <p className="text-sm font-medium text-ink truncate">{session.channel_name}</p>
-                                                    <p className="text-[11px] text-ink-faint mt-0.5">{formatDate(session.ended_at)}</p>
-                                                </div>
-                                                <div className="text-right shrink-0">
-                                                    <p className="text-xs font-mono text-ink-muted">{formatDuration(session.duration_seconds)}</p>
-                                                    <p className="text-[11px] font-mono text-ink-faint mt-0.5">{formatBytes(session.file_size_bytes)}</p>
-                                                </div>
-                                            </div>
-                                        ))}
-                                    </div>
-                                )}
-                            </Card>
+                            <RecentSessions stats={data} onChanged={loadStats} />
                         </div>
                     </>
                 );

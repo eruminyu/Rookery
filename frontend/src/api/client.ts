@@ -274,6 +274,12 @@ export interface UploadFile {
 
 // ── Chat Log Types ───────────────────────────────────────
 
+/** 여러 개를 지운 결과. 일부를 지우지 못해도 나머지는 지우고 이유를 알려준다. */
+export interface DeleteResult {
+    deleted: number;
+    failed?: { name: string; reason: string }[];
+}
+
 export interface ChatLogFile {
     file_id: string;
     filename: string;
@@ -282,6 +288,8 @@ export interface ChatLogFile {
     message_count: number;
     created_at: string;
     modified_at: string;
+    /** 지금 녹화하는 방송의 채팅. 지울 수 없다. */
+    is_recording: boolean;
 }
 
 export interface ChatMessageItem {
@@ -314,6 +322,7 @@ export interface ChannelLiveStat {
 }
 
 export interface LiveSession {
+    id: number;
     channel_id: string;
     channel_name: string;
     started_at: string | null;
@@ -568,6 +577,20 @@ export const api = {
         const res = await client.get<StatsResponse>("/stats/");
         return res.data;
     },
+    getSessions: async (limit: number) => {
+        const res = await client.get<{ sessions: LiveSession[]; total: number }>("/stats/sessions", { params: { limit } });
+        return res.data;
+    },
+    /** 녹화 이력을 지운다. 녹화 파일은 그대로 둔다. */
+    deleteSessions: async (ids: number[]) => {
+        const res = await client.post<DeleteResult>("/stats/sessions/delete", { ids });
+        return res.data;
+    },
+    /** 채널 하나의 녹화 이력과 라이브 감지 기록을 모두 지운다. */
+    deleteChannelRecords: async (composite_key: string) => {
+        const res = await client.delete<DeleteResult>(`/stats/channels/${encodeURIComponent(composite_key)}`);
+        return res.data;
+    },
 
     // Uploads
     getUploadStatus: async () => {
@@ -640,6 +663,10 @@ export const api = {
     },
     getChatDownloadUrl: (file_id: string): string =>
         `${API_BASE_URL}/chat/files/${file_id}/download`,
+    deleteChatFiles: async (file_ids: string[]) => {
+        const res = await client.post<DeleteResult>("/chat/files/delete", { file_ids });
+        return res.data;
+    },
 
     // System Logs
     getSystemLogFiles: async (): Promise<SystemLogFile[]> => {
@@ -650,6 +677,10 @@ export const api = {
         const res = await client.get<SystemLogResponse>(`/system/logs/${filename}`, {
             params: lines !== undefined ? { lines } : {},
         });
+        return res.data;
+    },
+    deleteSystemLogs: async (filenames: string[]) => {
+        const res = await client.post<DeleteResult>("/system/logs/delete", { filenames });
         return res.data;
     },
 };

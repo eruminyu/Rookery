@@ -1,6 +1,6 @@
 """
 Rookery: Stats API Router
-라이브 녹화 및 VOD 다운로드 통계를 집계하여 반환한다.
+라이브 녹화 및 VOD 다운로드 통계를 집계하여 반환하고, 녹화 이력을 지운다.
 """
 
 from __future__ import annotations
@@ -8,7 +8,8 @@ from __future__ import annotations
 import shutil
 from pathlib import Path
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Query
+from pydantic import BaseModel, Field
 
 from app.core.config import get_settings
 from app.engine.base import Platform
@@ -40,6 +41,46 @@ def _channel_of(entry: dict) -> tuple[str, str]:
     id_platform, channel_id = _split_key(entry.get("channel_id") or key_id or "unknown")
     platform = key_platform or id_platform or entry.get("platform") or Platform.CHZZK.value
     return _RENAMED_PLATFORMS.get(platform, platform), channel_id
+
+
+def _recent_first(sessions: list[dict]) -> list[dict]:
+    return sorted(sessions, key=lambda session: session.get("ended_at") or "", reverse=True)
+
+
+class DeleteSessionsRequest(BaseModel):
+    """녹화 이력 삭제 요청."""
+
+    ids: list[int] = Field(..., min_length=1, description="지울 녹화 이력의 id")
+
+
+@router.get("/sessions", summary="녹화 이력 조회")
+async def list_recorded_sessions(limit: int = Query(50, ge=1, description="최대 개수")):
+    """녹화 이력을 최근 것부터 반환합니다."""
+    sessions = _recent_first(LiveHistoryRepository().list_sessions())
+    return {"sessions": sessions[:limit], "total": len(sessions)}
+
+
+@router.post("/sessions/delete", summary="녹화 이력 삭제")
+async def delete_recorded_sessions(req: DeleteSessionsRequest):
+    """선택한 녹화 이력을 지웁니다. 녹화 파일은 그대로 두며, 합계에서는 빠집니다."""
+    return {"deleted": LiveHistoryRepository().delete_sessions(req.ids)}
+
+
+@router.delete("/channels/{composite_key:path}", summary="채널 기록 삭제")
+async def delete_channel_records(composite_key: str):
+    """채널 하나의 녹화 이력과 라이브 감지 기록을 모두 지웁니다. 녹화 파일은 그대로 둡니다."""
+    repository = LiveHistoryRepository()
+
+    def belongs(entry: dict) -> bool:
+        return ":".join(_channel_of(entry)) == composite_key
+
+    deleted = repository.delete_sessions(
+        [session["id"] for session in repository.list_sessions() if belongs(session)]
+    )
+    repository.delete_detections(
+        [key for key in repository.detected_keys() if belongs({"composite_key": key})]
+    )
+    return {"deleted": deleted}
 
 
 @router.get("", summary="통계 대시보드 데이터 조회")
@@ -116,12 +157,7 @@ async def get_stats():
     live_total_duration = sum(e.get("duration_seconds", 0) for e in live_history)
     live_total_size = sum(e.get("file_size_bytes", 0) for e in live_history)
 
-    # 최근 10개 세션 (ended_at 기준 내림차순)
-    recent_sessions = sorted(
-        live_history,
-        key=lambda x: x.get("ended_at") or "",
-        reverse=True,
-    )[:10]
+    recent_sessions = _recent_first(live_history)[:10]
 
     # ── VOD 이력 집계 ─────────────────────────────────
 

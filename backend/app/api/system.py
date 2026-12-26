@@ -5,8 +5,10 @@ Rookery: System API (시스템 및 업데이트 관리)
 from datetime import datetime
 from pathlib import Path
 from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel, Field
 
 from app.core.config import resolve_log_dir
+from app.core.errors import describe_error
 from app.core.runtime import is_exe, is_zip
 
 router = APIRouter(prefix="/api/system", tags=["System"])
@@ -73,6 +75,32 @@ async def list_system_logs():
     # 수정 시간 내림차순 정렬 (최신 파일이 위로)
     log_files.sort(key=lambda x: x["modified_at"], reverse=True)
     return log_files
+
+
+class DeleteLogsRequest(BaseModel):
+    """지난 시스템 로그 삭제 요청."""
+
+    filenames: list[str] = Field(..., min_length=1, description="지울 로그 파일 이름")
+
+
+@router.post("/logs/delete")
+async def delete_system_logs(req: DeleteLogsRequest):
+    """지난 날짜의 로그 파일을 지운다. 지금 쓰고 있는 service.log는 지울 수 없다."""
+    log_dir = _get_log_dir()
+    past_logs = {path.name: path for path in log_dir.glob("service.log.*") if path.is_file()}
+
+    # 이 폴더에 실제로 있는 이름만 받으므로 경로를 섞어 보내도 다른 파일을 지울 수 없다.
+    if unknown := [name for name in req.filenames if name not in past_logs]:
+        raise HTTPException(status_code=400, detail=f"지울 수 없는 로그입니다: {', '.join(unknown)}")
+
+    deleted, failed = 0, []
+    for name in req.filenames:
+        try:
+            past_logs[name].unlink(missing_ok=True)
+            deleted += 1
+        except OSError as e:
+            failed.append({"name": name, "reason": describe_error(e)})
+    return {"deleted": deleted, "failed": failed}
 
 
 @router.get("/logs/{filename:path}")

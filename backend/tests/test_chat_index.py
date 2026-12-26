@@ -8,6 +8,8 @@ test_chat_index.py
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 from fastapi import FastAPI
@@ -21,6 +23,7 @@ from app.api.chat import (
     router,
 )
 from app.core.config import get_settings
+from app.store.repositories import ChatIndexRepository
 
 app = FastAPI()
 app.include_router(router)
@@ -238,3 +241,63 @@ class TestChatApi:
         file_id = _encode_file_id("../../secret.jsonl")
         res = client.get(f"/api/chat/files/{file_id}/messages")
         assert res.status_code in (403, 404)
+
+
+class TestDelete:
+    @pytest.fixture
+    def archive(self, tmp_path):
+        get_settings().download_dir = str(tmp_path / "녹화")
+        for name in ("채널A/s1", "채널A/s2", "채널B/s3"):
+            write_log(tmp_path / "녹화" / f"{name}.jsonl", [row(1)])
+        return tmp_path / "녹화"
+
+    @staticmethod
+    def _delete(*paths: str):
+        file_ids = [_encode_file_id(str(Path(path))) for path in paths]
+        return client.post("/api/chat/files/delete", json={"file_ids": file_ids})
+
+    @staticmethod
+    def _names() -> set[str]:
+        return {file["filename"] for file in client.get("/api/chat/files").json()}
+
+    def test_deletes_only_what_was_chosen(self, archive):
+        assert self._names() == {"s1.jsonl", "s2.jsonl", "s3.jsonl"}
+
+        # 다른 창에서 먼저 지운 파일이 섞여 있어도 나머지는 지운다.
+        res = self._delete("채널A/s1.jsonl", "채널B/s3.jsonl", "채널B/이미 없음.jsonl")
+
+        assert res.json() == {"deleted": 3, "failed": []}
+        assert self._names() == {"s2.jsonl"}
+        path = (archive / "채널A" / "s1.jsonl").resolve()
+        assert ChatIndexRepository().get(str(path)) is None
+
+    def test_chat_of_a_running_recording_stays(self, archive, monkeypatch):
+        recording = str(archive / "채널A" / "s1.jsonl")
+        service = SimpleNamespace(active_files=lambda: [recording])
+        monkeypatch.setattr("app.main.get_recorder_service", lambda: service)
+
+        assert {f["filename"]: f["is_recording"] for f in client.get("/api/chat/files").json()} == {
+            "s1.jsonl": True, "s2.jsonl": False, "s3.jsonl": False,
+        }
+        res = self._delete("채널A/s1.jsonl", "채널A/s2.jsonl")
+
+        assert res.json()["deleted"] == 1
+        assert res.json()["failed"][0]["name"] == "s1.jsonl"
+        assert self._names() == {"s1.jsonl", "s3.jsonl"}
+
+    @pytest.mark.parametrize("bad", ["채널A/video.ts", "../밖.jsonl", "채널A"])
+    def test_nothing_is_deleted_when_one_of_them_is_not_a_chat_log(self, archive, bad):
+        write_log(archive.parent / "밖.jsonl", [row(1)])
+        (archive / "채널A" / "video.ts").write_bytes(b"video")
+
+        assert self._delete("채널A/s1.jsonl", bad).status_code in (400, 403)
+
+        assert self._names() == {"s1.jsonl", "s2.jsonl", "s3.jsonl"}
+        assert (archive.parent / "밖.jsonl").exists()
+        assert (archive / "채널A" / "video.ts").exists()
+
+    def test_file_that_cannot_be_deleted_is_reported(self, archive, monkeypatch):
+        monkeypatch.setattr(Path, "unlink", Mock(side_effect=PermissionError("사용 중인 파일")))
+        assert self._delete("채널A/s1.jsonl").json() == {
+            "deleted": 0, "failed": [{"name": "s1.jsonl", "reason": "사용 중인 파일"}],
+        }

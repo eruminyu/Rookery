@@ -1,6 +1,6 @@
 """
 Rookery: Chat Logs API Router
-채팅 아카이빙 로그 파일 목록 조회, 메시지 조회, 다운로드 엔드포인트.
+채팅 아카이빙 로그 파일 목록 조회, 메시지 조회, 다운로드, 삭제 엔드포인트.
 
 조회 성능:
     로그가 쌓이면 파일 하나가 수십 MB, 수십만 줄이 된다. 예전에는 목록 화면이
@@ -24,9 +24,10 @@ from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import FileResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.core.config import get_settings
+from app.core.errors import describe_error
 from app.store.repositories import ChatIndexRepository
 
 router = APIRouter(prefix="/api/chat", tags=["Chat"])
@@ -54,7 +55,7 @@ def _decode_file_id(file_id: str) -> str:
     return base64.urlsafe_b64decode(file_id).decode("utf-8")
 
 
-def _resolve_and_validate(file_id: str) -> Path:
+def _resolve(file_id: str) -> Path:
     """file_id를 절대 경로로 변환하고 base_dir 하위인지 검증한다."""
     settings = get_settings()
     base_dir = Path(settings.download_dir).resolve()
@@ -70,10 +71,26 @@ def _resolve_and_validate(file_id: str) -> Path:
     if not full_path.is_relative_to(base_dir):
         raise HTTPException(status_code=403, detail="접근이 허용되지 않는 경로입니다.")
 
+    return full_path
+
+
+def _resolve_and_validate(file_id: str) -> Path:
+    """file_id가 가리키는 파일의 절대 경로를 돌려준다. 없으면 404."""
+    full_path = _resolve(file_id)
     if not full_path.exists():
         raise HTTPException(status_code=404, detail="파일을 찾을 수 없습니다.")
-
     return full_path
+
+
+def _files_in_use() -> set[Path]:
+    """지금 녹화하고 있어 계속 늘어나는 파일들."""
+    from app.main import get_recorder_service
+
+    try:
+        service = get_recorder_service()
+    except RuntimeError:
+        return set()  # 앱이 시작되기 전이면 녹화도 없다.
+    return {Path(path).resolve() for path in service.active_files()}
 
 
 # ── 인덱스 ───────────────────────────────────────────────
@@ -277,7 +294,26 @@ def _read_messages(
     return _read_page(path, index, page, limit), index.message_count
 
 
-def _collect_files() -> list[dict]:
+def _delete_files(paths: list[Path], in_use: set[Path]) -> dict:
+    """파일들을 지우고, 지운 개수와 지우지 못한 파일을 돌려준다."""
+    index = ChatIndexRepository()
+    deleted, failed = 0, []
+    for path in paths:
+        # 리눅스에서는 쓰는 중인 파일도 지워지고, 그때까지 모은 채팅이 사라진다.
+        if path in in_use:
+            failed.append({"name": path.name, "reason": "녹화 중인 방송의 채팅입니다."})
+            continue
+        try:
+            path.unlink(missing_ok=True)
+        except OSError as e:
+            failed.append({"name": path.name, "reason": describe_error(e)})
+            continue
+        index.delete(str(path))
+        deleted += 1
+    return {"deleted": deleted, "failed": failed}
+
+
+def _collect_files(in_use: set[Path]) -> list[dict]:
     """download_dir 하위 .jsonl 파일의 메타데이터를 모은다."""
     settings = get_settings()
     base_dir = Path(settings.download_dir).resolve()
@@ -298,6 +334,7 @@ def _collect_files() -> list[dict]:
                 "message_count": _load_index(file).message_count,
                 "created_at": datetime.fromtimestamp(stat.st_ctime).isoformat(),
                 "modified_at": datetime.fromtimestamp(stat.st_mtime).isoformat(),
+                "is_recording": file in in_use,
             })
         except Exception:
             continue  # 손상된 파일 스킵
@@ -318,6 +355,13 @@ class ChatLogFile(BaseModel):
     message_count: int
     created_at: str
     modified_at: str
+    is_recording: bool
+
+
+class DeleteChatFilesRequest(BaseModel):
+    """채팅 로그 삭제 요청."""
+
+    file_ids: list[str] = Field(..., min_length=1, description="지울 파일들의 file_id")
 
 
 class ChatMessageItem(BaseModel):
@@ -346,7 +390,16 @@ async def list_chat_files():
     """download_dir 하위의 모든 .jsonl 파일 목록을 반환합니다."""
     # 파일 I/O는 워커 스레드로 넘긴다. 이벤트 루프에서 직접 읽으면 그동안
     # SSE 상태 스트림과 다른 API가 전부 멈춰서 대시보드 갱신이 끊긴다.
-    return await asyncio.to_thread(_collect_files)
+    return await asyncio.to_thread(_collect_files, _files_in_use())
+
+
+@router.post("/files/delete", summary="채팅 로그 삭제")
+async def delete_chat_files(req: DeleteChatFilesRequest):
+    """선택한 채팅 로그를 지웁니다. 되돌릴 수 없으며, 녹화 중인 방송의 채팅은 지우지 않습니다."""
+    paths = [_resolve(file_id) for file_id in req.file_ids]
+    if any(path.suffix.lower() != ".jsonl" for path in paths):
+        raise HTTPException(status_code=400, detail="채팅 로그만 지울 수 있습니다.")
+    return await asyncio.to_thread(_delete_files, paths, _files_in_use())
 
 
 @router.get(

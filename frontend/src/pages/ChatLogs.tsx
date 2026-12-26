@@ -9,11 +9,13 @@ import {
     ChevronLeft,
     ChevronRight,
     FolderOpen,
+    ListChecks,
 } from "lucide-react";
 import { clsx } from "clsx";
 import { api, ChatLogFile, ChatMessageItem, MessagesResponse } from "../api/client";
 import { useToast } from "../components/ui/Toast";
-import { Button, Input, PageHeader } from "../components/ui/primitives";
+import { Badge, Button, Input, PageHeader, SelectableRow, SelectAll, SelectionBar } from "../components/ui/primitives";
+import { useBulkDelete } from "../hooks/useBulkDelete";
 import { formatBytes, formatDate as _formatDate, formatTime } from "../utils/format";
 
 function formatDate(iso: string): string {
@@ -66,20 +68,37 @@ export default function ChatLogs() {
 
 interface FileListViewProps {
     selectedFile: ChatLogFile | null;
-    onSelect: (file: ChatLogFile) => void;
+    onSelect: (file: ChatLogFile | null) => void;
     toast: ReturnType<typeof useToast>;
+}
+
+/** 지울 수 있는 파일들의 ID. 녹화 중인 방송의 채팅은 아직 쓰고 있어 지울 수 없다. */
+function deletableIds(files: ChatLogFile[]): string[] {
+    return files.filter((file) => !file.is_recording).map((file) => file.file_id);
 }
 
 function FileListView({ selectedFile, onSelect, toast }: FileListViewProps) {
     const [files, setFiles] = useState<ChatLogFile[]>([]);
     const [loading, setLoading] = useState(true);
+    const selection = useBulkDelete<string>({
+        noun: "채팅 로그",
+        warning: (ids) => {
+            const bytes = files.reduce((sum, file) => ids.includes(file.file_id) ? sum + file.size_bytes : sum, 0);
+            return `선택한 채팅 로그 ${ids.length}개(${formatBytes(bytes)})를 지웁니다.\n되돌릴 수 없습니다.`;
+        },
+        request: api.deleteChatFiles,
+        onDeleted: (ids) => {
+            if (selectedFile && ids.includes(selectedFile.file_id)) onSelect(null);
+            loadFiles(true);
+        },
+    });
 
     useEffect(() => {
         loadFiles();
     }, []);
 
-    const loadFiles = async () => {
-        setLoading(true);
+    const loadFiles = async (silent = false) => {
+        if (!silent) setLoading(true);
         try {
             const data = await api.getChatFiles();
             setFiles(data);
@@ -115,59 +134,91 @@ function FileListView({ selectedFile, onSelect, toast }: FileListViewProps) {
     }
 
     return (
-        <div className="flex-1 overflow-y-auto scrollbar-thin">
-            {Object.entries(grouped).map(([channel, channelFiles]) => (
-                <div key={channel} className="border-b border-line/70 last:border-0">
-                    <div className="sticky top-0 z-10 flex items-center gap-2 px-4 py-2.5 bg-surface-2/95 backdrop-blur-md border-b border-line">
-                        <FolderOpen className="w-4 h-4 text-info" />
-                        <span className="text-xs font-semibold text-ink-muted truncate">{channel}</span>
-                        <span className="text-[10px] text-ink-faint ml-auto font-mono">
-                            {channelFiles.length}
-                        </span>
-                    </div>
+        <div className="flex-1 flex flex-col min-h-0">
+            <div className="min-h-[54px] pl-4 pr-3 py-2 border-b border-line flex items-center justify-between shrink-0">
+                {selection.selecting ? (
+                    <SelectionBar selection={selection} keys={deletableIds(files)} />
+                ) : (
+                    <>
+                        <span className="text-xs font-semibold text-ink-muted">채팅 로그 {files.length}개</span>
+                        <Button
+                            variant="ghost"
+                            icon={ListChecks}
+                            onClick={() => {
+                                selection.start();
+                                loadFiles(true); // 그사이 녹화가 끝난 채팅도 고를 수 있게 한다.
+                            }}
+                            className="px-3! py-1.5! text-xs!"
+                        >
+                            선택
+                        </Button>
+                    </>
+                )}
+            </div>
 
-                    <div className="divide-y divide-line/50">
-                        {channelFiles.map((file) => {
-                            const isSelected = selectedFile?.file_id === file.file_id;
-                            return (
-                                <button
-                                    key={file.file_id}
-                                    type="button"
-                                    onClick={() => onSelect(file)}
-                                    aria-current={isSelected}
-                                    className={clsx(
-                                        "w-full text-left flex items-center gap-3 px-4 py-3 cursor-pointer transition-colors group",
-                                        "focus-visible:-outline-offset-2!", // 목록 밖으로 나간 포커스 링은 잘려 보이지 않는다
-                                        isSelected ? "btn-ghost-primary" : "hover:bg-surface-3/70"
-                                    )}
-                                >
-                                    <FileText className={clsx(
-                                        "w-4 h-4 shrink-0", 
-                                        isSelected ? "text-[var(--primary)]" : "text-ink-faint group-hover:text-ink-muted"
-                                    )} />
+            <div className="flex-1 overflow-y-auto scrollbar-thin">
+                {Object.entries(grouped).map(([channel, channelFiles]) => {
+                    const name = <span className="text-xs font-semibold text-ink-muted truncate">{channel}</span>;
+                    return (
+                        <div key={channel} className="border-b border-line/70 last:border-0">
+                            <div className="sticky top-0 z-10 flex items-center gap-2 px-4 py-2.5 bg-surface-2/95 backdrop-blur-md border-b border-line">
+                                {selection.selecting ? (
+                                    <SelectAll selection={selection} keys={deletableIds(channelFiles)} className="gap-2">{name}</SelectAll>
+                                ) : (
+                                    <>
+                                        <FolderOpen className="w-4 h-4 text-info shrink-0" />
+                                        {name}
+                                    </>
+                                )}
+                                <span className="text-[10px] text-ink-faint ml-auto font-mono">
+                                    {channelFiles.length}
+                                </span>
+                            </div>
 
-                                    <div className="flex-1 min-w-0">
-                                        <p className={clsx(
-                                            "text-xs font-medium truncate transition-colors",
-                                            isSelected ? "text-ink" : "text-ink-muted group-hover:text-ink"
-                                        )}>
-                                            {file.filename}
-                                        </p>
-                                        <div className="flex items-center gap-2 mt-1">
-                                            <p className="text-[10px] text-ink-faint">
-                                                {formatDate(file.created_at)}
-                                            </p>
-                                            <span className="text-[10px] text-ink-faint font-mono">
-                                                {formatBytes(file.size_bytes)}
-                                            </span>
-                                        </div>
-                                    </div>
-                                </button>
-                            );
-                        })}
-                    </div>
-                </div>
-            ))}
+                            <div className="divide-y divide-line/50">
+                                {channelFiles.map((file) => {
+                                    const isSelected = selectedFile?.file_id === file.file_id;
+                                    return (
+                                        <SelectableRow
+                                            key={file.file_id}
+                                            selection={selection}
+                                            value={file.file_id}
+                                            locked={file.is_recording}
+                                            onOpen={() => onSelect(file)}
+                                            current={isSelected}
+                                            className="px-4 py-3"
+                                            leading={<FileText className={clsx(
+                                                "w-4 h-4 shrink-0",
+                                                isSelected ? "text-[var(--primary)]" : "text-ink-faint group-hover:text-ink-muted"
+                                            )} />}
+                                        >
+                                            <div className="flex-1 min-w-0">
+                                                <div className="flex items-center gap-2">
+                                                    <p className={clsx(
+                                                        "min-w-0 text-xs font-medium truncate transition-colors",
+                                                        isSelected ? "text-ink" : "text-ink-muted group-hover:text-ink"
+                                                    )}>
+                                                        {file.filename}
+                                                    </p>
+                                                    {file.is_recording && <Badge tone="danger" className="ml-auto shrink-0 px-1.5! py-0! text-[10px]!">녹화 중</Badge>}
+                                                </div>
+                                                <div className="flex items-center gap-2 mt-1">
+                                                    <p className="text-[10px] text-ink-faint">
+                                                        {formatDate(file.created_at)}
+                                                    </p>
+                                                    <span className="text-[10px] text-ink-faint font-mono">
+                                                        {formatBytes(file.size_bytes)}
+                                                    </span>
+                                                </div>
+                                            </div>
+                                        </SelectableRow>
+                                    );
+                                })}
+                            </div>
+                        </div>
+                    );
+                })}
+            </div>
         </div>
     );
 }

@@ -110,3 +110,30 @@ def test_get_system_log_path_traversal_protection(temp_log_dir):
             # Path Traversal 시도는 400 Bad Request 로 차단되어야 함
             assert response.status_code == 400
             assert "Invalid log file" in response.json()["detail"]
+
+
+def test_delete_past_logs(temp_log_dir):
+    with patch("app.api.system._get_log_dir", return_value=temp_log_dir):
+        response = client.post("/api/system/logs/delete", json={"filenames": ["service.log.2026-06-18"]})
+
+    assert response.json() == {"deleted": 1, "failed": []}
+    assert sorted(path.name for path in temp_log_dir.iterdir()) == [
+        "not_a_log.txt", "service.log", "service.log.2026-06-19",
+    ]
+
+
+@pytest.mark.parametrize("name", [
+    "service.log",  # 지금 쓰고 있는 로그
+    "not_a_log.txt",
+    "../logs/service.log.2026-06-18",
+    "service.log.2026-06-18/../service.log",
+    "없는 파일",
+])
+def test_delete_refuses_anything_else(temp_log_dir, name):
+    before = sorted(temp_log_dir.iterdir())
+    with patch("app.api.system._get_log_dir", return_value=temp_log_dir):
+        response = client.post(
+            "/api/system/logs/delete", json={"filenames": ["service.log.2026-06-19", name]}
+        )
+    assert response.status_code == 400
+    assert sorted(temp_log_dir.iterdir()) == before

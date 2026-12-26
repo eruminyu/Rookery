@@ -168,3 +168,42 @@ def test_channels_are_sorted_by_session_count_and_totals_are_kept(client):
     assert live["total_sessions"] == 4
     assert live["total_duration_seconds"] == 240
     assert live["total_size_bytes"] == 40
+
+
+def _sessions(client: TestClient, limit: int = 50) -> tuple[list[str], int]:
+    body = client.get("/api/stats/sessions", params={"limit": limit}).json()
+    return [session["channel_name"] for session in body["sessions"]], body["total"]
+
+
+def test_deleted_sessions_leave_the_totals(client, tmp_path):
+    video = tmp_path / "a.ts"
+    video.write_bytes(b"video")
+    for day in (1, 3, 2):
+        _session(channel_name=f"{day}일", ended_at=f"2026-01-0{day}T00:00:00", output_path=str(video))
+    assert _sessions(client) == (["3일", "2일", "1일"], 3)
+    assert _sessions(client, limit=1) == (["3일"], 3)
+
+    # 통계 화면이 받는 최근 기록에도 지울 때 쓸 id가 있다.
+    newest = client.get("/api/stats").json()["recent_sessions"][0]
+    response = client.post("/api/stats/sessions/delete", json={"ids": [newest["id"], 9999]})
+
+    assert response.json() == {"deleted": 1}
+    assert _sessions(client) == (["2일", "1일"], 2)
+    assert client.get("/api/stats").json()["live"]["total_duration_seconds"] == 120
+    assert video.exists(), "이력을 지워도 녹화 파일은 남아야 한다."
+
+
+def test_deleting_a_channel_takes_its_old_records_too(client):
+    _session()
+    _session(composite_key="", platform="")  # 멀티 플랫폼 이전의 기록
+    _session(composite_key="youtube:abc", platform="youtube")
+    _detect("chzzk:abc", days=40)
+    _detect("youtube:abc", days=2)
+
+    assert client.delete("/api/stats/channels/chzzk:abc").json() == {"deleted": 2}
+
+    [left] = _by_channel(client)
+    assert (left["composite_key"], left["session_count"], left["live_detected_count"]) == (
+        "youtube:abc", 1, 2,
+    )
+    assert LiveHistoryRepository().detected_keys() == ["youtube:abc"]

@@ -69,6 +69,9 @@ class ChatIndexRepository:
             (path, message_count, json.dumps(offsets), scanned_bytes),
         )
 
+    def delete(self, path: str) -> None:
+        self._db.execute("DELETE FROM chat_file_index WHERE path = ?", (path,))
+
 
 class ChannelRepository:
     """감시 채널 목록."""
@@ -236,6 +239,7 @@ class LiveHistoryRepository:
             params = (limit,)
         return [
             {
+                "id": row["id"],
                 "composite_key": row["composite_key"],
                 "platform": row["platform"],
                 "channel_id": row["channel_id"],
@@ -248,6 +252,14 @@ class LiveHistoryRepository:
             }
             for row in self._db.query(sql, params)
         ]
+
+    def delete_sessions(self, ids: Iterable[int]) -> int:
+        """녹화 이력을 지우고 지운 개수를 돌려준다."""
+        with self._db.transaction() as conn:
+            return sum(
+                conn.execute("DELETE FROM live_history WHERE id = ?", (session_id,)).rowcount
+                for session_id in ids
+            )
 
     def record_detection(self, composite_key: str, day: Optional[str] = None) -> None:
         """라이브 감지를 날짜 단위로 기록한다 (같은 날 중복은 무시)."""
@@ -266,6 +278,18 @@ class LiveHistoryRepository:
             (cutoff,),
         )
         return {row["composite_key"]: row["cnt"] for row in rows}
+
+    def detected_keys(self) -> list[str]:
+        """라이브가 감지된 적이 있는 채널들."""
+        rows = self._db.query("SELECT DISTINCT composite_key FROM live_detections")
+        return [row["composite_key"] for row in rows]
+
+    def delete_detections(self, composite_keys: Iterable[str]) -> None:
+        with self._db.transaction() as conn:
+            for composite_key in composite_keys:
+                conn.execute(
+                    "DELETE FROM live_detections WHERE composite_key = ?", (composite_key,)
+                )
 
 
 class VodRepository:

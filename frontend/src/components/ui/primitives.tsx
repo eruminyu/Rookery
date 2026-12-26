@@ -16,7 +16,8 @@ import {
     type SelectHTMLAttributes,
 } from "react";
 import { clsx } from "clsx";
-import { ChevronDown, Loader2, type LucideIcon } from "lucide-react";
+import { ChevronDown, Loader2, Trash2, type LucideIcon } from "lucide-react";
+import type { BulkDelete } from "../../hooks/useBulkDelete";
 
 /* ── PageHeader ──────────────────────────────────────── */
 
@@ -463,6 +464,132 @@ export function Switch({
                     checked ? "translate-x-[23px]" : "translate-x-[3px]",
                 )}
             />
+        </button>
+    );
+}
+
+/* ── Checkbox ───────────────────────────────────────── */
+
+export function Checkbox({ mixed = false, className, ...props }: InputHTMLAttributes<HTMLInputElement> & {
+    /** 묶음에서 일부만 골랐다는 표시. */
+    mixed?: boolean;
+}) {
+    return (
+        <input
+            type="checkbox"
+            // 일부 선택은 HTML 속성으로 적을 수 없어 요소에 직접 넣는다.
+            ref={(input) => {
+                if (input) input.indeterminate = mixed;
+            }}
+            className={clsx("w-4 h-4 shrink-0 scheme-dark accent-[var(--primary)]", className)}
+            {...props}
+        />
+    );
+}
+
+/* ── 목록에서 골라 지우기 (useBulkDelete) ───────────── */
+
+/** 여러 줄을 한꺼번에 고르는 체크박스. 목록 전체나 묶음의 머리글에 둔다. */
+export function SelectAll<K extends string | number>({ selection, keys, className, children }: {
+    selection: BulkDelete<K>;
+    /** 한꺼번에 고를 줄들. 지울 수 없는 줄은 뺀다. */
+    keys: K[];
+    className?: string;
+    children: ReactNode;
+}) {
+    const count = keys.filter((key) => selection.selected.has(key)).length;
+    return (
+        <label className={clsx("flex items-center min-w-0", keys.length > 0 && "cursor-pointer", className)}>
+            <Checkbox
+                checked={count > 0 && count === keys.length}
+                mixed={count > 0 && count < keys.length}
+                disabled={keys.length === 0}
+                onChange={() => selection.toggle(keys)}
+            />
+            {children}
+        </label>
+    );
+}
+
+/** 선택하는 동안 목록의 머리글 자리에 두는 줄. */
+export function SelectionBar<K extends string | number>({ selection, keys }: {
+    selection: BulkDelete<K>;
+    keys: K[];
+}) {
+    return (
+        <div className="flex items-center gap-2 w-full">
+            <SelectAll selection={selection} keys={keys} className="flex-1 gap-3 text-xs font-semibold text-ink-muted">
+                모두 선택
+            </SelectAll>
+            <Button
+                variant="danger"
+                icon={Trash2}
+                loading={selection.deleting}
+                disabled={selection.selected.size === 0}
+                onClick={selection.remove}
+                className="px-3! py-1.5! text-xs!"
+            >
+                {selection.selected.size}개 삭제
+            </Button>
+            <Button variant="ghost" disabled={selection.deleting} onClick={selection.stop} className="px-3! py-1.5! text-xs!">
+                취소
+            </Button>
+        </div>
+    );
+}
+
+/**
+ * 목록의 한 줄. 선택하는 동안에는 앞의 그림이 체크박스로 바뀌고, 줄 어디를 눌러도 골라진다.
+ *
+ * onOpen을 주면 평소에는 눌러서 여는 버튼이다.
+ */
+export function SelectableRow<K extends string | number>({
+    selection, value, locked = false, leading, onOpen, current, className, children,
+}: {
+    selection: BulkDelete<K>;
+    value: K;
+    /** 지울 수 없는 줄. 이유는 children에 보이게 적는다. */
+    locked?: boolean;
+    leading: ReactNode;
+    onOpen?: () => void;
+    /** 지금 열려 있는 줄. */
+    current?: boolean;
+    className?: string;
+    children: ReactNode;
+}) {
+    const base = clsx("w-full text-left flex items-center gap-3 transition-colors group", className);
+
+    if (selection.selecting) {
+        const checked = selection.selected.has(value);
+        return (
+            <label
+                className={clsx(
+                    base,
+                    locked ? "opacity-50" : "cursor-pointer",
+                    checked ? "btn-ghost-primary" : !locked && "hover:bg-surface-3/70",
+                )}
+            >
+                <Checkbox checked={checked} disabled={locked} onChange={() => selection.toggle([value])} />
+                {children}
+            </label>
+        );
+    }
+    if (!onOpen) {
+        return <div className={clsx(base, "hover:bg-surface-3/50")}>{leading}{children}</div>;
+    }
+    return (
+        <button
+            type="button"
+            onClick={onOpen}
+            aria-current={current}
+            className={clsx(
+                base,
+                "cursor-pointer focus-visible:-outline-offset-2!", // 목록 밖으로 나간 포커스 링은 잘려 보이지 않는다
+                current ? "btn-ghost-primary" : "hover:bg-surface-3/70",
+            )}
+        >
+            {leading}
+            {children}
         </button>
     );
 }
