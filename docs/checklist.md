@@ -1,5 +1,23 @@
 # 작업 체크리스트
 
+## v2.1.0 Google Drive 자동 업로드·기록 삭제 추가 및 릴리즈 준비 (2026-12-27)
+
+- [x] 끝난 녹화와 VOD를 사용자의 Google Drive에 올리는 기능 추가 (`backend/app/services/uploads.py`, `backend/app/core/rclone.py`, 설정 → 업로드). 기본은 꺼져 있고 원본은 지우지 않음
+- [x] 각자의 Google 계정으로 연결하는 순서를 README와 `docs/drive-upload-guide.md`에 정리하고, Windows와 Ubuntu 24.04에서 적힌 그대로 따라 해 확인
+- [x] 채팅 로그·지난 시스템 로그·녹화 이력 삭제, 최근 녹화 더 보기 추가
+- [x] 릴리즈 시험에서 찾은 문제 수정: Python 3.11에서 저장 폴더를 확인하지 못함, Windows에서 전각 콜론이 든 녹화 파일을 올리지 못함
+- [x] 백엔드 전체 테스트 통과 (`1036 passed, 2 skipped`, Windows의 Python 3.11·3.12·3.13과 Ubuntu 24.04) 및 프런트엔드 TypeScript 검사·프로덕션 빌드 통과
+- [x] 백엔드·npm 패키지·lockfile·CHANGELOG·README 버전을 `2.1.0`으로 통일, GitHub의 자동 테스트를 Python 3.11~3.13으로 확대
+- [x] exe와 zip 빌드 통과. 빈 폴더 신규 설치, FFmpeg 자동 설치, 치지직·YouTube 라이브 녹화, VOD 다운로드, 녹화 파일 업로드, v2.0.14 데이터 이어 쓰기와 되돌리기, `rookery update`(Ubuntu 서비스) 확인
+- [ ] 실제 Google 계정으로 업로드 확인 (미검증. 위의 업로드 확인은 실제 rclone 1.76.1을 시험용 Google 서버에 연결해 진행)
+
+빌드 산출물
+
+| 파일 | 크기 | SHA-256 |
+|---|---|---|
+| `dist/Rookery-v2.1.0-windows-x64.exe` | 35,782,438 bytes | `4CA3ADD2AE578B600EA89EE00A16A58461C93B7E1E14986C1C6AE3C134E65BC8` |
+| `dist/Rookery-v2.1.0-windows-x64.zip` | 35,227,847 bytes | `99AD257EAD8147ECEB06C60BE26E21151EBBEA7910A6058722B64C7A12B09C3C` |
+
 ## v2.0.14 스마트 앱 컨트롤용 zip 추가·전체 점검 수정 및 릴리즈 준비 (2026-12-26)
 
 - [x] 파이썬 재단이 서명한 파이썬으로 같은 앱을 실행하는 zip 추가 (`scripts/build_zip.py`, `backend/app/core/runtime.py`, 이슈 #1)

@@ -8,6 +8,10 @@
 
 ## [Unreleased]
 
+---
+
+## [2.1.0] - 2026-12-27
+
 ### Added
 - **Google Drive 자동 업로드** — 끝난 녹화와 VOD를 본인의 Google Drive에 하나씩 올리고 크기와
   MD5를 확인한다. 저장 폴더에 이미 있는 영상도 오래된 것부터 올린다. 하루 최대 용량과 속도를
@@ -549,7 +553,8 @@ VOD
 
 ---
 
-[Unreleased]: https://github.com/eruminyu/Rookery/compare/v2.0.14...HEAD
+[Unreleased]: https://github.com/eruminyu/Rookery/compare/v2.1.0...HEAD
+[2.1.0]: https://github.com/eruminyu/Rookery/compare/v2.0.14...v2.1.0
 [2.0.14]: https://github.com/eruminyu/Rookery/compare/v2.0.13...v2.0.14
 [2.0.13]: https://github.com/eruminyu/Rookery/compare/v2.0.12...v2.0.13
 [2.0.12]: https://github.com/eruminyu/Rookery/compare/v2.0.11...v2.0.12
