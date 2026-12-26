@@ -107,12 +107,13 @@ Bot은 원격 제어가 필요할 때만 펼치는 선택 항목입니다.
 
 ### Google Drive 업로드
 
-- 끝난 녹화와 VOD를 본인의 Google Drive에 하나씩 자동 업로드하고 크기와 MD5 확인
+- 설정 화면에서 본인의 Google 계정으로 로그인해 연결 (화면이 없는 서버도 휴대폰으로 로그인)
+- 끝난 녹화와 VOD를 하나씩 자동 업로드하고 크기와 MD5 확인
 - 저장 폴더에 이미 있는 영상도 오래된 것부터 업로드
 - 하루 최대 용량과 속도 제한, 일시정지, 실패한 파일 재시도
 - 원본은 지우지 않으며, Drive에서 파일을 옮기거나 이름을 바꿔도 다시 올리지 않음
 
-rclone과 Google 클라이언트 ID가 필요하며 기본은 꺼져 있습니다. 준비 방법은 [Google Drive 업로드 가이드](docs/drive-upload-guide.md)를 참고하세요.
+기본은 꺼져 있습니다. 켜는 방법은 [Google Drive 업로드 가이드](docs/drive-upload-guide.md), Google 계정을 어떻게 쓰는지는 [개인정보 처리방침](docs/privacy.md)을 참고하세요.
 
 ### Discord 알림
 
@@ -322,6 +323,7 @@ MONITOR_INTERVAL=30
 | 경로 | 내용 |
 |---|---|
 | `backend/data/rookery.db` | 채널, 녹화·VOD 이력, 태그, 알림 큐, 업로드 대기열 |
+| `backend/data/rclone.conf` | Google Drive 로그인 정보. 앱에서 로그인했을 때만 생깁니다. |
 | `recordings/` | 기본 녹화·다운로드 파일. 앱을 시작한 폴더 아래에 생기므로 `rookery` 명령으로 실행하면 `backend/recordings/` |
 | `logs/` | 서비스 로그 (프로젝트 루트 기준) |
 | `{DOWNLOAD_DIR}/x_spaces_urls/` | 캡처된 X Spaces master URL 백업 |
