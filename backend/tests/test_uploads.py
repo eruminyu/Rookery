@@ -18,13 +18,14 @@ import threading
 import time
 from datetime import datetime
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 from app.core.config import get_settings
-from app.core.rclone import FailureKind, RcloneError, RemoteFile
+from app.core.rclone import FailureKind, RcloneError, RcloneMissing, RemoteFile
 from app.services import uploads
+from app.services.drive_account import LoginError
 from app.services.notifications import NotificationKind
 from app.services.uploads import UploadService
 from app.store.repositories import UploadRepository, UploadState
@@ -508,12 +509,6 @@ class TestFailures:
         await work(service)
         assert drive.uploads == ["a.ts"]
 
-    async def test_missing_program(self, folder, clock, monkeypatch):
-        monkeypatch.setattr(uploads, "_make_client", Mock(side_effect=FileNotFoundError("rclone 없음")))
-        service = UploadService(make_client=uploads._make_client)
-        service.enqueue(write(folder / "a.ts"))
-        await work(service)
-        assert service.get_status()["message"] == "rclone 없음"
 
     async def test_ended_by_systemd_is_not_a_failure(self, service, folder, drive):
         drive.errors = [(0, RcloneError(FailureKind.STOPPED, "업로드가 중단되었습니다."))]
@@ -650,6 +645,96 @@ class TestControls:
 
 
 @pytest.mark.asyncio
+class TestAccount:
+    """앱에서 로그인한 Google 계정으로 올린다. 직접 등록한 이름을 적지 않았을 때다."""
+
+    @pytest.fixture(autouse=True)
+    def no_remote(self, folder):
+        get_settings().upload_remote = ""
+
+    @staticmethod
+    async def log_in(service: UploadService, email: str = "me@example.com") -> None:
+        await service._switch_account(lambda: setattr(service.account, "_email", email))
+
+    async def test_waits_for_a_login(self, service, folder, drive):
+        service.enqueue(write(folder / "a.ts"))
+        await work(service)
+        status = service.get_status()
+        assert status["state"] == "blocked"
+        assert "로그인" in status["message"]
+        assert drive.connected == []
+
+        await self.log_in(service)
+        await work(service)
+        assert drive.uploads == ["a.ts"]
+        assert drive.connected == [""]
+
+    async def test_stops_the_transfer_before_changing_the_account(self, service, folder, drive):
+        """도는 rclone은 앞 계정의 토큰을 설정 파일에 다시 적을 수 있다."""
+        await self.log_in(service)
+        service.enqueue(write(folder / "a.ts"))
+        service.start(list)
+        drive.gate = asyncio.Event()
+        await asyncio.wait_for(drive.sending.wait(), timeout=5)
+        running = []
+
+        def change() -> None:
+            running.append(drive.at_once)
+            drive.gate = None
+
+        await asyncio.wait_for(service._switch_account(change), timeout=5)
+        await asyncio.wait_for(_until(lambda: rows(UploadState.DONE)), timeout=5)
+        await service.shutdown()
+        assert running == [0]
+        assert drive.uploads == ["a.ts"]
+        assert drive.connected == ["", ""]  # 바꾼 계정으로 다시 연결했다.
+
+    async def test_shutdown_ends_a_waiting_login(self, service):
+        service.account.cancel_login = Mock()
+        await service.shutdown()
+        service.account.cancel_login.assert_called_once()
+
+
+@pytest.mark.asyncio
+class TestProgram:
+    """rclone이 없거나 오래됐으면 내려받아 쓴다."""
+
+    @pytest.mark.parametrize("problem", [FileNotFoundError("없음"), RcloneMissing("오래되었습니다")])
+    async def test_downloads_what_is_missing(self, service, folder, drive, monkeypatch, problem):
+        connect, ready = drive.make_client, []
+
+        def make_client(remote: str) -> FakeDrive:
+            if not ready:
+                raise problem
+            return connect(remote)
+
+        service._make_client = make_client
+        install = AsyncMock(side_effect=lambda: ready.append(True))
+        monkeypatch.setattr(uploads, "install_rclone", install)
+        service.enqueue(write(folder / "a.ts"))
+        service.enqueue(write(folder / "b.ts", b"2"))
+        await work(service)
+        assert len(drive.uploads) == 2
+        install.assert_awaited_once()
+
+    async def test_failed_download_is_tried_again_later(self, service, folder, monkeypatch):
+        service._make_client = Mock(side_effect=FileNotFoundError("없음"))
+        error = RcloneError(FailureKind.NETWORK, "rclone을 내려받지 못했습니다.")
+        monkeypatch.setattr(uploads, "install_rclone", AsyncMock(side_effect=error))
+        service.enqueue(write(folder / "a.ts"))
+        assert await work(service) == pytest.approx(MINUTE)
+        assert service.get_status()["message"] == "rclone을 내려받지 못했습니다."
+
+    async def test_does_not_replace_the_one_the_user_chose(self, service, folder, drive, monkeypatch):
+        get_settings().rclone_path = "C:/tools/rclone.exe"
+        drive.check_error = RcloneMissing("rclone이 오래되었습니다(v1.61.1).")
+        service.enqueue(write(folder / "a.ts"))
+        await work(service)
+        uploads.install_rclone.assert_not_awaited()
+        assert "v1.61.1" in service.get_status()["message"]
+
+
+@pytest.mark.asyncio
 class TestReports:
     async def test_daily_summary_only_when_something_happened(self, service, folder, drive, clock):
         kind = NotificationKind.UPLOAD_SUMMARY
@@ -743,6 +828,63 @@ class TestApi:
         # 줄바꿈이 들어간 값은 .env에 다른 설정을 끼워 넣을 수 있다.
         response = api.put("/api/settings/upload", json={"upload_remote": "a:\nRCLONE_PATH=x"})
         assert response.status_code == 400
+
+    def test_needs_a_login_first(self, api, drive):
+        response = api.put("/api/settings/upload", json={"upload_enabled": True})
+        assert response.status_code == 400
+        assert "로그인" in response.json()["detail"]
+        assert api.get("/api/settings").json()["upload_enabled"] is False
+        assert drive.connected == []
+
+    def test_disconnecting_turns_the_upload_off(self, api, drive, tmp_path):
+        """켜 둔 채로 남으면 올릴 곳이 없어 멈췄다는 알림이 간다."""
+        import app.main as main_module
+
+        service = main_module.get_upload_service()
+        service.account._email = "me@example.com"
+        assert api.get("/api/uploads/account").json()["email"] == "me@example.com"
+        assert api.put("/api/settings/upload", json={"upload_enabled": True}).status_code == 200
+        self._wait_for(api, "idle")
+
+        assert api.delete("/api/uploads/account").json()["connected"] is False
+        assert api.get("/api/settings").json()["upload_enabled"] is False
+        assert "UPLOAD_ENABLED=false" in (tmp_path / ".env").read_text("utf-8")
+        assert self._wait_for(api, "off")["message"] is None
+
+    def test_disconnect_that_cannot_be_saved(self, api, drive, monkeypatch):
+        """실패하면 화면에 보이는 것과 실제 상태가 같아야 한다."""
+        import app.main as main_module
+
+        account = main_module.get_upload_service().account
+        account._email = "me@example.com"
+        api.put("/api/settings/upload", json={"upload_enabled": True})
+
+        with monkeypatch.context() as patched:
+            patched.setattr("app.api.uploads._update_env_file", Mock(side_effect=OSError(28, "공간 없음")))
+            assert api.delete("/api/uploads/account").status_code == 500
+            assert api.get("/api/settings").json()["upload_enabled"] is True
+            assert account.connected
+
+        monkeypatch.setattr("app.services.drive_account.account_config", Mock(side_effect=OSError(13, "사용 중")))
+        response = api.delete("/api/uploads/account")
+        assert (response.status_code, response.json()["detail"]) == (500, "저장된 로그인 정보를 지우지 못했습니다: 사용 중")
+        assert api.get("/api/settings").json()["upload_enabled"] is False
+        assert account.connected
+
+    def test_login_with_a_registered_drive_in_use(self, api, drive):
+        """직접 등록한 Drive로 올리는 중이면 앱의 로그인을 지워도 계속 올린다."""
+        api.put("/api/settings/upload", json={"upload_enabled": True, "upload_remote": "gdrive:"})
+        assert api.delete("/api/uploads/account").status_code == 200
+        assert api.get("/api/settings").json()["upload_enabled"] is True
+
+    def test_login_that_cannot_start(self, api, monkeypatch):
+        import app.main as main_module
+
+        account = main_module.get_upload_service().account
+        monkeypatch.setattr(account, "start_login", AsyncMock(side_effect=LoginError("연결하지 못했습니다.")))
+        response = api.post("/api/uploads/account/login")
+        assert (response.status_code, response.json()["detail"]) == (502, "연결하지 못했습니다.")
+        assert api.delete("/api/uploads/account/login").json()["login"] is None
 
     def test_pause_resume_and_retry(self, api, drive):
         drive.errors = [(0, RcloneError(FailureKind.FILE, "덮어쓰지 않았습니다."))]

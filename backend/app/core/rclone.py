@@ -4,7 +4,8 @@ Rookery: rclone 실행
 파일 하나를 Google Drive에 올리고, 올라가 있는 파일을 조회한다. rclone의 옵션과 출력 형식,
 오류 문구를 아는 곳은 여기뿐이다.
 
-로그인 정보는 rclone의 설정 파일에만 있다. 그 내용을 출력하는 명령(`config show`,
+로그인 정보는 rclone의 설정 파일에만 있다. 앱에서 로그인했으면 앱이 적은 파일을, 사용자가
+`rclone config`로 직접 등록했으면 그 계정의 파일을 쓴다. 내용을 출력하는 명령(`config show`,
 `config dump`)은 로그에 토큰이 남을 수 있어 쓰지 않는다.
 """
 
@@ -20,7 +21,7 @@ import sys
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import Any, Callable, ClassVar, Optional
+from typing import Any, Callable, ClassVar, NamedTuple, Optional
 
 from app.core.errors import describe_output
 from app.core.logger import logger
@@ -58,6 +59,13 @@ class RcloneError(Exception):
         self.kind = kind
 
 
+class RcloneMissing(RcloneError):
+    """쓸 수 있는 rclone이 없다. 새로 내려받으면 해결된다."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(FailureKind.BLOCKED, message)
+
+
 @dataclass(frozen=True)
 class RemoteFile:
     """Drive에 있는 파일."""
@@ -68,9 +76,22 @@ class RemoteFile:
     md5: str
 
 
+class _Known(NamedTuple):
+    """이유를 아는 실패."""
+
+    pattern: str
+    kind: FailureKind
+    message: str
+    #: 앱에서 로그인한 사용자에게 보일 문구. 이들은 rclone 설정을 만진 적이 없어 고치는 곳이 다르다.
+    in_app: Optional[str] = None
+
+
+_LOG_IN_AGAIN = "설정 → 업로드에서 다시 로그인해 주세요."
+_REJECTED_APP = "Google이 이 버전의 로그인을 받지 않습니다. 새 버전으로 업데이트한 뒤 다시 로그인해 주세요."
+
 #: 오류 문구로 종류를 가린다. 하루 한도와 용량 부족은 종료 코드가 7로 같고, rclone이 앞에
 #: 붙이는 말("Received upload limit error")도 같아서 Google이 준 이유까지 봐야 한다.
-_KNOWN_FAILURES: tuple[tuple[str, FailureKind, str], ...] = (
+_KNOWN_FAILURES = tuple(_Known(*known) for known in (
     (
         r"(storageQ|\bq)uotaExceeded",
         FailureKind.BLOCKED,
@@ -86,27 +107,32 @@ _KNOWN_FAILURES: tuple[tuple[str, FailureKind, str], ...] = (
         r"invalid_client|unauthorized_client|invalid_scope",
         FailureKind.BLOCKED,
         "Google 클라이언트 ID나 비밀번호가 맞지 않습니다. rclone 설정을 확인해 주세요.",
+        _REJECTED_APP,
     ),
     (
         r"config reconnect|invalid_grant|authError|Error 401",
         FailureKind.BLOCKED,
         "Google 로그인이 만료되었습니다. `rclone config reconnect {remote}`로 다시 로그인한 뒤 "
         "업로드를 다시 시작해 주세요.",
+        f"Google 로그인이 만료되었습니다. {_LOG_IN_AGAIN}",
     ),
     (
         r"accessNotConfigured|has not been used in project",
         FailureKind.BLOCKED,
         "Google Cloud 프로젝트에서 Google Drive API가 꺼져 있습니다. 켠 뒤 업로드를 다시 시작해 주세요.",
+        _REJECTED_APP,
     ),
     (
         r"insufficient\w*Permissions|insufficientScopes",
         FailureKind.BLOCKED,
         "이 로그인에는 Google Drive에 파일을 올릴 권한이 없습니다. rclone 설정을 확인해 주세요.",
+        f"이 로그인에는 Google Drive에 파일을 올릴 권한이 없습니다. {_LOG_IN_AGAIN}",
     ),
     (
         r"[Ff]ailed to load config file|find section in config file|decrypt configuration",
         FailureKind.BLOCKED,
         "rclone 설정을 읽을 수 없습니다. 앱을 실행하는 계정으로 `rclone config`를 확인해 주세요.",
+        f"저장된 로그인 정보를 읽을 수 없습니다. {_LOG_IN_AGAIN}",
     ),
     (
         r"immutable file modified",
@@ -123,7 +149,7 @@ _KNOWN_FAILURES: tuple[tuple[str, FailureKind, str], ...] = (
         FailureKind.NETWORK,
         "Google Drive에 연결하지 못했습니다.",
     ),
-)
+))
 
 
 def _log_entries(output: bytes | str) -> list[dict[str, Any]]:
@@ -163,8 +189,13 @@ class Rclone:
     #: 앱과 떼어 실행하는 명령의 앞부분. 할 수 있는지는 한 번만 확인한다.
     _scope: ClassVar[Optional[list[str]]] = None
 
-    def __init__(self, command: list[str], remote: str) -> None:
-        self._command = command
+    def __init__(self, command: list[str], remote: str, config: Optional[Path] = None) -> None:
+        """
+        Args:
+            config: 앱에서 로그인할 때 만든 설정 파일. 없으면 사용자가 등록해 둔 저장소를 쓴다.
+        """
+        self._command = [*command, "--config", str(config)] if config else command
+        self._in_app = config is not None
         name, _, folder = remote.strip().partition(":")
         self._name = name
         self._root = f"{name}:{folder.strip('/')}"
@@ -176,17 +207,15 @@ class Rclone:
 
     async def check(self) -> None:
         """이 rclone과 리모트를 쓸 수 있는지 확인한다. 쓸 수 없으면 BLOCKED로 실패한다."""
-        if not self._name:
-            raise RcloneError(FailureKind.BLOCKED, "업로드할 Google Drive를 정하지 않았습니다.")
-
         version = re.search(r"v(\d+)\.(\d+)\S*", await self._query("version"))
         if version is None or (int(version[1]), int(version[2])) < MIN_VERSION:
             found = version[0] if version else "알 수 없는 버전"
-            raise RcloneError(
-                FailureKind.BLOCKED,
+            raise RcloneMissing(
                 f"rclone이 오래되었습니다({found}). {MIN_VERSION[0]}.{MIN_VERSION[1]} 이상을 "
-                "프로그램 옆 bin/ 폴더에 넣어 주세요.",
+                "프로그램 옆 bin/ 폴더에 넣어 주세요."
             )
+        if self._in_app:
+            return
 
         # 목록에 있는 이름만 받는다. rclone은 주소에 옵션을 붙일 수 있고(`이름,옵션=값:`) 그중에는
         # 다른 프로그램을 실행하는 것도 있어, 설정 화면에 적은 값을 그대로 넘기면 안 된다.
@@ -380,9 +409,10 @@ class Rclone:
             )
         reasons = [text for entry in entries if (text := _problem(entry))]
         reason = reasons[-1] if reasons else ""
-        for pattern, kind, message in _KNOWN_FAILURES:
-            if re.search(pattern, reason):
-                return RcloneError(kind, message.format(remote=f"{self._name}:"))
+        for known in _KNOWN_FAILURES:
+            if re.search(known.pattern, reason):
+                message = known.in_app if self._in_app and known.in_app else known.message
+                return RcloneError(known.kind, message.format(remote=f"{self._name}:"))
         return RcloneError(
             FailureKind.NETWORK, f"rclone 오류: {describe_output(reason) or f'종료 코드 {code}'}"
         )

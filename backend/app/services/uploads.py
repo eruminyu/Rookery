@@ -29,7 +29,9 @@ from typing import Callable, Iterable, Optional, TypeVar
 
 from app.core.config import get_settings
 from app.core.logger import logger
-from app.core.rclone import FailureKind, Rclone, RcloneError, RemoteFile
+from app.core.rclone import FailureKind, Rclone, RcloneError, RcloneMissing, RemoteFile
+from app.core.rclone_install import install_rclone
+from app.services.drive_account import ACCOUNT_REMOTE, DriveAccount, account_config
 from app.services.notifications import NotificationKind, NotificationService
 from app.store.db import get_database
 from app.store.repositories import UploadRepository, UploadState
@@ -83,7 +85,8 @@ class _Current:
 
 
 def _make_client(remote: str) -> Rclone:
-    return Rclone([get_settings().resolve_rclone_path()], remote)
+    command = [get_settings().resolve_rclone_path()]
+    return Rclone(command, remote) if remote else Rclone(command, ACCOUNT_REMOTE, account_config())
 
 
 class UploadService:
@@ -99,6 +102,10 @@ class UploadService:
         self._repo = repo or UploadRepository()
         self._make_client = make_client
         self._active_files: Callable[[], Iterable[str]] = list
+        #: 앱에서 로그인한 Google 계정.
+        self.account = DriveAccount(self._switch_account)
+        #: 연결을 확인하는 동안과 계정을 바꾸는 동안 잠근다.
+        self._connecting = asyncio.Lock()
 
         self._wake = asyncio.Event()
         self._worker: Optional[asyncio.Task[None]] = None
@@ -168,6 +175,7 @@ class UploadService:
         await self.begin_shutdown()
 
     async def _shut_down(self) -> None:
+        self.account.cancel_login()
         if self._worker is None:
             return
         self._worker.cancel()
@@ -204,8 +212,13 @@ class UploadService:
         return True
 
     async def check_remote(self, remote: str) -> None:
-        """이 Drive에 올릴 수 있는지 로그인까지 확인한다. 올릴 수 없으면 이유를 담아 실패한다."""
-        self._free_bytes = await (await self._connect(remote)).free_bytes()
+        """이 Drive에 올릴 수 있는지 로그인까지 확인한다. 올릴 수 없으면 이유를 담아 실패한다.
+
+        Args:
+            remote: 사용자가 rclone에 직접 등록한 이름. 비어 있으면 앱에서 로그인한 계정을 확인한다.
+        """
+        async with self._connecting:
+            self._free_bytes = await (await self._connect(remote)).free_bytes()
 
     async def scan(self) -> int:
         """저장 폴더를 훑어 처음 보는 파일을 대기열에 넣고, 넣은 개수를 돌려준다."""
@@ -219,6 +232,20 @@ class UploadService:
             logger.info(f"[업로드] 저장 폴더에서 올릴 파일 {added}개를 찾았습니다.")
             self._wake.set()
         return added
+
+    async def _switch_account(self, apply: Callable[[], None]) -> None:
+        """보내던 파일을 멈추고 나서 로그인 정보를 바꾼다.
+
+        rclone은 도는 도중에 새로 받은 토큰을 설정 파일에 적는다. 멈추지 않고 바꾸면 새 계정의
+        설정에 앞 계정의 토큰이 들어갈 수 있다.
+        """
+        async with self._connecting:
+            self._client = None
+            if self._handling is not None:
+                self._handling.cancel()
+                await asyncio.wait({self._handling})
+            apply()
+        self._start_over()
 
     def _cancel_current(self) -> None:
         if self._handling is not None:
@@ -365,7 +392,8 @@ class UploadService:
             return
 
         if self._client is None:
-            self._client = await self._connect(get_settings().upload_remote)
+            async with self._connecting:
+                self._client = await self._connect(get_settings().upload_remote)
         client = self._client
         remote = await self._find_copy(client, row)
         result = "이미 Drive에 있음"
@@ -413,10 +441,24 @@ class UploadService:
         return True
 
     async def _connect(self, remote: str) -> Rclone:
+        """Drive에 연결한다. 쓸 수 있는 rclone이 없으면 내려받는다."""
+        if not remote and not self.account.connected:
+            raise RcloneError(
+                FailureKind.BLOCKED, "Google 계정이 연결되어 있지 않습니다. 설정 → 업로드에서 로그인해 주세요."
+            )
+        try:
+            return await self._checked_client(remote)
+        except RcloneMissing:
+            if get_settings().rclone_path:
+                raise  # 사용자가 골라 둔 프로그램을 두고 다른 것을 쓰지 않는다.
+        await install_rclone()
+        return await self._checked_client(remote)
+
+    async def _checked_client(self, remote: str) -> Rclone:
         try:
             client = self._make_client(remote)
         except FileNotFoundError as e:
-            raise RcloneError(FailureKind.BLOCKED, str(e)) from e
+            raise RcloneMissing(str(e)) from e
         await client.check()
         return client
 

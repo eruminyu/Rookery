@@ -84,6 +84,15 @@ def restore_settings():
                 pass
 
 
+@pytest.fixture(autouse=True)
+def no_rclone_download(monkeypatch):
+    """업로드는 rclone이 없으면 실제 bin/ 폴더에 30MB를 내려받는다. 테스트가 그러지 않게 막는다."""
+    monkeypatch.setattr(
+        "app.services.uploads.install_rclone",
+        AsyncMock(side_effect=AssertionError("테스트가 rclone을 내려받으려 했습니다.")),
+    )
+
+
 class _OfflinePlatform:
     """모든 채널이 방송 중이 아니라고 답하는 플랫폼."""
 

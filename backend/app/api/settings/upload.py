@@ -29,7 +29,7 @@ class UploadSettingsUpdateRequest(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
 
     upload_enabled: Optional[bool] = Field(None, description="업로드 사용 여부")
-    upload_remote: Optional[str] = Field(None, description="rclone에 등록한 Google Drive 이름 (예: gdrive:)")
+    upload_remote: Optional[str] = Field(None, description="rclone에 직접 등록한 Google Drive 이름 (예: gdrive:). 비우면 앱에서 로그인한 계정을 쓴다.")
     upload_daily_limit_gb: Optional[int] = Field(None, ge=0, le=100000, description="24시간 동안 보낼 최대 용량 (GB, 0=무제한)")
     upload_max_speed: Optional[int] = Field(None, ge=0, le=1000, description="최대 업로드 속도 (MB/s, 0=무제한)")
 

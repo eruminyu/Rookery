@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 
 from app.core import rclone as rclone_module
-from app.core.rclone import FailureKind, Rclone, RcloneError, RemoteFile
+from app.core.rclone import FailureKind, Rclone, RcloneError, RcloneMissing, RemoteFile
 
 FAKE_RCLONE = """
 import json, sys, time
@@ -26,7 +26,8 @@ sys.stdout.reconfigure(encoding="utf-8")
 sys.stderr.reconfigure(encoding="utf-8")
 with open(here / "calls.jsonl", "a", encoding="utf-8") as calls:
     calls.write(json.dumps(args) + "\\n")
-answer = json.loads((here / "answers.json").read_text(encoding="utf-8")).get(args[0], {})
+command = args[2] if args[0] == "--config" else args[0]
+answer = json.loads((here / "answers.json").read_text(encoding="utf-8")).get(command, {})
 sys.stdout.write(answer.get("out", ""))
 for line in answer.get("log", []):
     print(line, file=sys.stderr, flush=True)
@@ -62,8 +63,8 @@ class FakeProgram:
         known = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
         path.write_text(json.dumps({**known, **answers}), encoding="utf-8")
 
-    def client(self, remote: str = "gdrive:") -> Rclone:
-        return Rclone([sys.executable, "-I", "-S", str(self._script)], remote)
+    def client(self, remote: str = "gdrive:", config: Path | None = None) -> Rclone:
+        return Rclone([sys.executable, "-I", "-S", str(self._script)], remote, config)
 
     @property
     def calls(self) -> list[list[str]]:
@@ -111,11 +112,11 @@ class TestCheck:
     async def test_rejects_an_old_version(self, program, version, shown):
         program.answer(version={"out": version})
         error = await error_of(program.client().check())
+        assert isinstance(error, RcloneMissing)
         assert error.kind is FailureKind.BLOCKED
         assert shown in str(error)
 
     @pytest.mark.parametrize("remote, reason", [
-        ("", "정하지 않았습니다"),
         ("other:", "'other'이라는 저장소가 없습니다. 등록된 Google Drive: gdrive"),
         ("nas:", "Google Drive가 아닙니다"),
     ])
@@ -248,6 +249,39 @@ class TestUpload:
             await work
         assert time.monotonic() - started < 3
         assert not await program.is_running()
+
+
+@pytest.mark.asyncio
+class TestAccount:
+    """앱에서 로그인한 계정은 앱이 만든 설정 파일로 연결한다."""
+
+    async def test_uses_only_its_own_settings(self, program, tmp_path):
+        """사용자가 rclone에 등록해 둔 다른 저장소를 읽거나 고치면 안 된다."""
+        program.answer(about={"out": '{"free": 5}'}, lsjson={"out": "[]"})
+        client = program.client("rookery:Rookery", tmp_path / "rclone.conf")
+        await client.check()
+        await client.free_bytes()
+        await client.list_files()
+        await upload(client)
+        assert [call[:3] for call in program.calls] == [
+            ["--config", str(tmp_path / "rclone.conf"), command]
+            for command in ("version", "about", "lsjson", "copyto")
+        ]
+        assert "rookery:Rookery/채널/a.ts" in program.calls[-1]
+
+    @pytest.mark.parametrize("reason, shown", [
+        ("couldn't fetch token: invalid_grant", "만료되었습니다. 설정 → 업로드에서 다시 로그인"),
+        ("couldn't fetch token: invalid_client", "업데이트"),
+        ("googleapi: Error 403: disabled., accessNotConfigured", "업데이트"),
+        ('didn\'t find section in config file ("rookery")', "설정 → 업로드에서 다시 로그인"),
+        ("storageQuotaExceeded", "용량이 부족합니다"),
+    ])
+    async def test_never_sends_the_user_to_a_terminal(self, program, tmp_path, reason, shown):
+        program.answer(copyto={"code": 1, "log": failure("copyto", reason)})
+        error = await error_of(upload(program.client("rookery:Rookery", tmp_path / "rclone.conf")))
+        assert error.kind is FailureKind.BLOCKED
+        assert shown in str(error)
+        assert "rclone" not in str(error)
 
 
 @pytest.mark.asyncio
