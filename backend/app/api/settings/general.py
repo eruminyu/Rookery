@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.core.config import get_settings
 from app.core.utils import update_env_file as _update_env_file
 
+from app.services.drive_account import account_config, can_log_in
 from app.services.notifications import KIND_LABELS
 
 from app.api.settings._shared import (
@@ -96,6 +97,8 @@ async def get_current_settings():
         "upload_remote": settings.upload_remote,
         "upload_daily_limit_gb": settings.upload_daily_limit_gb,
         "upload_max_speed": settings.upload_max_speed,
+        # 로그인할 수 없는 버전이면 화면은 rclone에 등록한 이름만 묻는다. 이미 연결한 계정은 해제할 수 있게 보여 준다.
+        "upload_login_available": can_log_in() or account_config().exists(),
         # TwitCasting 인증 (설정 여부만 — 실제 값은 노출 안 함)
         "twitcasting_client_id": "***" if settings.twitcasting_client_id else None,
         "twitcasting_client_secret": None,

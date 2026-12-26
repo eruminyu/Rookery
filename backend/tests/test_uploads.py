@@ -25,7 +25,7 @@ import pytest
 from app.core.config import get_settings
 from app.core.rclone import FailureKind, RcloneError, RcloneMissing, RemoteFile
 from app.services import uploads
-from app.services.drive_account import LoginError
+from app.services.drive_account import LoginError, account_config
 from app.services.notifications import NotificationKind
 from app.services.uploads import UploadService
 from app.store.repositories import UploadRepository, UploadState
@@ -120,6 +120,12 @@ def clock(monkeypatch) -> Clock:
 @pytest.fixture
 def drive() -> FakeDrive:
     return FakeDrive()
+
+
+def register_app(monkeypatch, registered: bool) -> None:
+    """Google에 등록해 앱에서 로그인할 수 있는 버전인지 정한다."""
+    value = "test" if registered else ""
+    monkeypatch.setattr("app.services.drive_account._registered_app", lambda: (value, value))
 
 
 @pytest.fixture
@@ -656,12 +662,14 @@ class TestAccount:
     async def log_in(service: UploadService, email: str = "me@example.com") -> None:
         await service._switch_account(lambda: setattr(service.account, "_email", email))
 
-    async def test_waits_for_a_login(self, service, folder, drive):
+    @pytest.mark.parametrize("registered, advice", [(True, "로그인해"), (False, "rclone에 등록한")])
+    async def test_waits_for_a_login(self, service, folder, drive, monkeypatch, registered, advice):
+        register_app(monkeypatch, registered)
         service.enqueue(write(folder / "a.ts"))
         await work(service)
         status = service.get_status()
         assert status["state"] == "blocked"
-        assert "로그인" in status["message"]
+        assert advice in status["message"]
         assert drive.connected == []
 
         await self.log_in(service)
@@ -813,12 +821,12 @@ class TestApi:
         assert "UPLOAD_ENABLED=true" in saved and "UPLOAD_DAILY_LIMIT_GB=500" in saved
 
     def test_drive_that_cannot_be_used_is_refused(self, api, drive, tmp_path):
-        drive.check_error = RcloneError(FailureKind.BLOCKED, "'gdrive'이라는 저장소가 없습니다.")
+        drive.check_error = RcloneError(FailureKind.BLOCKED, "등록되지 않은 이름입니다: gdrive.")
         response = api.put(
             "/api/settings/upload", json={"upload_enabled": True, "upload_remote": "gdrive:"}
         )
         assert response.status_code == 400
-        assert "저장소가 없습니다" in response.json()["detail"]
+        assert "등록되지 않은 이름" in response.json()["detail"]
         assert api.get("/api/settings").json()["upload_enabled"] is False
         assert not (tmp_path / ".env").exists()
 
@@ -829,12 +837,27 @@ class TestApi:
         response = api.put("/api/settings/upload", json={"upload_remote": "a:\nRCLONE_PATH=x"})
         assert response.status_code == 400
 
-    def test_needs_a_login_first(self, api, drive):
+    @pytest.mark.parametrize("registered, advice", [(True, "로그인해"), (False, "rclone에 등록한")])
+    def test_needs_a_drive_first(self, api, drive, monkeypatch, registered, advice):
+        register_app(monkeypatch, registered)
         response = api.put("/api/settings/upload", json={"upload_enabled": True})
         assert response.status_code == 400
-        assert "로그인" in response.json()["detail"]
+        assert advice in response.json()["detail"]
         assert api.get("/api/settings").json()["upload_enabled"] is False
         assert drive.connected == []
+
+    def test_screen_offers_a_login_only_when_it_works(self, api, monkeypatch):
+        """등록하지 않은 버전에서 로그인을 보여 주면 누를 때마다 실패한다."""
+        def offered() -> bool:
+            return api.get("/api/settings").json()["upload_login_available"]
+
+        register_app(monkeypatch, True)
+        assert offered() is True
+        register_app(monkeypatch, False)
+        assert offered() is False
+        # 로그인한 뒤에 등록 정보가 빠져도, 연결을 보고 해제할 수는 있어야 한다.
+        account_config().write_text("[rookery]\n")
+        assert offered() is True
 
     def test_disconnecting_turns_the_upload_off(self, api, drive, tmp_path):
         """켜 둔 채로 남으면 올릴 곳이 없어 멈췄다는 알림이 간다."""

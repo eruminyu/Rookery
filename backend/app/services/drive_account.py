@@ -67,6 +67,11 @@ def account_config() -> Path:
     return resolve_data_dir() / "rclone.conf"
 
 
+def can_log_in() -> bool:
+    """이 버전에서 Google에 로그인할 수 있는지. Google에 등록한 앱이 있어야 한다."""
+    return all(_registered_app())
+
+
 class DriveAccount:
     """업로드에 쓰는 Google 계정. 한 번에 하나만 연결한다."""
 
@@ -88,7 +93,7 @@ class DriveAccount:
         """화면에 보여줄 상태. 토큰은 넣지 않는다."""
         login = self._login
         return {
-            "available": all(_registered_app()),
+            "available": can_log_in(),
             "connected": self.connected,
             "email": self._email,
             "login": login and {

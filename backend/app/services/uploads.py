@@ -31,7 +31,7 @@ from app.core.config import get_settings
 from app.core.logger import logger
 from app.core.rclone import FailureKind, Rclone, RcloneError, RcloneMissing, RemoteFile
 from app.core.rclone_install import install_rclone
-from app.services.drive_account import ACCOUNT_REMOTE, DriveAccount, account_config
+from app.services.drive_account import ACCOUNT_REMOTE, DriveAccount, account_config, can_log_in
 from app.services.notifications import NotificationKind, NotificationService
 from app.store.db import get_database
 from app.store.repositories import UploadRepository, UploadState
@@ -444,7 +444,10 @@ class UploadService:
         """Drive에 연결한다. 쓸 수 있는 rclone이 없으면 내려받는다."""
         if not remote and not self.account.connected:
             raise RcloneError(
-                FailureKind.BLOCKED, "Google 계정이 연결되어 있지 않습니다. 설정 → 업로드에서 로그인해 주세요."
+                FailureKind.BLOCKED,
+                "Google 계정이 연결되어 있지 않습니다. 설정 → 업로드에서 로그인해 주세요."
+                if can_log_in()
+                else "올릴 Google Drive를 정하지 않았습니다. 설정 → 업로드에 rclone에 등록한 Drive 이름을 적어 주세요.",
             )
         try:
             return await self._checked_client(remote)

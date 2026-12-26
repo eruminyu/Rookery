@@ -117,7 +117,7 @@ class TestCheck:
         assert shown in str(error)
 
     @pytest.mark.parametrize("remote, reason", [
-        ("other:", "'other'이라는 저장소가 없습니다. 등록된 Google Drive: gdrive"),
+        ("other:", "등록되지 않은 이름입니다: other. 등록된 Google Drive: gdrive"),
         ("nas:", "Google Drive가 아닙니다"),
     ])
     async def test_rejects_a_remote_it_cannot_use(self, program, remote, reason):
@@ -214,7 +214,11 @@ class TestUpload:
         (1, "googleapi: Error 403: Quota exceeded for quota metric 'Queries', userRateLimitExceeded",
          FailureKind.NETWORK, "rclone 오류"),
         (1, 'couldn\'t fetch token: invalid_grant: maybe token expired? - try refreshing with '
-            '"rclone config reconnect gdrive:"', FailureKind.BLOCKED, "`rclone config reconnect gdrive:`"),
+            '"rclone config reconnect gdrive:"', FailureKind.BLOCKED, "만료되었습니다"),
+        (1, 'couldn\'t fetch token: deleted_client: maybe token expired? - try refreshing with '
+            '"rclone config reconnect gdrive:"', FailureKind.BLOCKED, "클라이언트 ID를 받지 않습니다"),
+        (1, 'failed to create oauth client: empty token found - please run '
+            '"rclone config reconnect gdrive:"', FailureKind.BLOCKED, "끝나지 않았습니다"),
         (1, "googleapi: Error 401: Invalid Credentials, authError", FailureKind.BLOCKED, "다시 로그인"),
         (1, "googleapi: Error 403: Google Drive API has not been used in project 1 before or it is "
             "disabled., accessNotConfigured", FailureKind.BLOCKED, "API가 꺼져 있습니다"),

@@ -113,6 +113,8 @@ export interface Settings {
     upload_remote: string;
     upload_daily_limit_gb: number;
     upload_max_speed: number;
+    /** 앱에서 Google에 로그인할 수 있거나 이미 로그인했는지. 아니면 rclone에 등록한 Drive만 쓴다. */
+    upload_login_available: boolean;
 
     // Discord 설정
     discord_notification_channel_id?: string;

@@ -150,13 +150,13 @@ class Settings(BaseSettings):
 
     # ── Google Drive 업로드 ───────────────────────────────
     upload_enabled: bool = False        # 끝난 녹화와 VOD를 Google Drive에 올릴지 여부
-    # 사용자가 rclone에 직접 등록한 Drive의 이름 (예: gdrive:). 비우면 앱에서 로그인한 계정을 쓴다.
+    # 사용자가 rclone에 등록한 Drive의 이름 (예: gdrive:Rookery). 비우면 앱에서 로그인한 계정을 쓴다.
     upload_remote: str = ""
     upload_daily_limit_gb: int = 700    # 24시간 동안 보낼 최대 용량 (GB, 0 = 무제한)
     upload_max_speed: int = 0           # 최대 업로드 속도 (MB/s, 0 = 무제한)
     # 실행할 프로그램의 경로라 .env로만 지정하고 설정 API·UI로는 바꾸지 않는다.
     rclone_path: str = ""
-    # 'Google로 로그인'에 쓰는 앱 등록. 비우면 앱에 들어 있는 것(google_client.py)을 쓴다.
+    # 'Google로 로그인'에 쓰는 앱 등록. 비우면 앱에 들어 있는 것(google_client.py)을 쓰고, 그것도 없으면 로그인을 숨긴다.
     google_client_id: str = ""
     google_client_secret: str = ""
 

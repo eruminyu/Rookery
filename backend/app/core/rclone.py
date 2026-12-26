@@ -88,6 +88,8 @@ class _Known(NamedTuple):
 
 _LOG_IN_AGAIN = "설정 → 업로드에서 다시 로그인해 주세요."
 _REJECTED_APP = "Google이 이 버전의 로그인을 받지 않습니다. 새 버전으로 업데이트한 뒤 다시 로그인해 주세요."
+#: rclone이 앱의 bin/에만 있을 수 있어 실행할 명령이 사람마다 다르다. 명령은 안내서에만 적는다.
+_SEE_GUIDE = "설정 → 업로드의 '준비 방법'을 보고"
 
 #: 오류 문구로 종류를 가린다. 하루 한도와 용량 부족은 종료 코드가 7로 같고, rclone이 앞에
 #: 붙이는 말("Received upload limit error")도 같아서 Google이 준 이유까지 봐야 한다.
@@ -104,16 +106,22 @@ _KNOWN_FAILURES = tuple(_Known(*known) for known in (
         "Google의 하루 업로드 한도에 도달했습니다.",
     ),
     (
-        r"invalid_client|unauthorized_client|invalid_scope",
+        # 아래의 만료와 달리 다시 로그인해도 풀리지 않는다. 오래 쓰지 않은 ID는 Google이 지운다.
+        r"(invalid|unauthorized|deleted|disabled)_client|invalid_scope",
         FailureKind.BLOCKED,
-        "Google 클라이언트 ID나 비밀번호가 맞지 않습니다. rclone 설정을 확인해 주세요.",
+        f"Google이 클라이언트 ID를 받지 않습니다. {_SEE_GUIDE} 다시 등록해 주세요.",
         _REJECTED_APP,
+    ),
+    (
+        # 등록하는 명령이 실패해도 이름은 남는다. 비밀번호가 틀렸을 때는 브라우저에 성공했다고까지 나온다.
+        r"empty token found",
+        FailureKind.BLOCKED,
+        f"Google 로그인이 끝나지 않았습니다. {_SEE_GUIDE} 다시 등록해 주세요.",
     ),
     (
         r"config reconnect|invalid_grant|authError|Error 401",
         FailureKind.BLOCKED,
-        "Google 로그인이 만료되었습니다. `rclone config reconnect {remote}`로 다시 로그인한 뒤 "
-        "업로드를 다시 시작해 주세요.",
+        f"Google 로그인이 만료되었습니다. {_SEE_GUIDE} 다시 로그인한 뒤 업로드를 다시 시작해 주세요.",
         f"Google 로그인이 만료되었습니다. {_LOG_IN_AGAIN}",
     ),
     (
@@ -131,7 +139,7 @@ _KNOWN_FAILURES = tuple(_Known(*known) for known in (
     (
         r"[Ff]ailed to load config file|find section in config file|decrypt configuration",
         FailureKind.BLOCKED,
-        "rclone 설정을 읽을 수 없습니다. 앱을 실행하는 계정으로 `rclone config`를 확인해 주세요.",
+        "rclone 설정을 읽을 수 없습니다. 앱을 실행하는 계정의 rclone.conf를 확인해 주세요.",
         f"저장된 로그인 정보를 읽을 수 없습니다. {_LOG_IN_AGAIN}",
     ),
     (
@@ -224,9 +232,9 @@ class Rclone:
             drives = ", ".join(name for name, type_ in remotes.items() if type_ == "drive")
             raise RcloneError(
                 FailureKind.BLOCKED,
-                f"rclone에 '{self._name}'이라는 저장소가 없습니다. " + (
+                f"rclone에 등록되지 않은 이름입니다: {self._name}. " + (
                     f"등록된 Google Drive: {drives}" if drives
-                    else "앱을 실행하는 계정으로 `rclone config`를 실행해 등록해 주세요."
+                    else f"{_SEE_GUIDE} 앱을 실행하는 계정으로 등록해 주세요."
                 ),
             )
         if remotes[self._name] != "drive":
@@ -411,8 +419,9 @@ class Rclone:
         reason = reasons[-1] if reasons else ""
         for known in _KNOWN_FAILURES:
             if re.search(known.pattern, reason):
-                message = known.in_app if self._in_app and known.in_app else known.message
-                return RcloneError(known.kind, message.format(remote=f"{self._name}:"))
+                return RcloneError(
+                    known.kind, known.in_app if self._in_app and known.in_app else known.message
+                )
         return RcloneError(
             FailureKind.NETWORK, f"rclone 오류: {describe_output(reason) or f'종료 코드 {code}'}"
         )

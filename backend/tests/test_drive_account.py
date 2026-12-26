@@ -201,7 +201,7 @@ class TestLogin:
         assert google.requests == []
 
     async def test_empty_env_lines_keep_the_built_in_app(self, account, google, monkeypatch):
-        """.env.example을 그대로 복사하면 빈 줄이 생긴다. 그래도 로그인할 수 있어야 한다."""
+        """.env에 값 없이 이름만 적혀 있어도 앱에 들어 있는 등록으로 로그인한다."""
         monkeypatch.setattr(drive_account, "GOOGLE_CLIENT_ID", "built-in")
         monkeypatch.setattr(drive_account, "GOOGLE_CLIENT_SECRET", "built-in-secret")
         get_settings().google_client_id = get_settings().google_client_secret = ""
